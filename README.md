@@ -25,7 +25,8 @@ Agenda compartida del **departamento aéreo de G.S.M., S.A.** Cada salida y cada
   - **exportación a Outlook** (.ics);
   - **impresión** de la agenda.
 - **Acceso solo con correo @gsmsa.es.**
-  - Se entra con un **código que llega al correo**; la primera vez, eso registra la cuenta.
+  - Cada compañero **crea su cuenta** con su correo @gsmsa.es y una contraseña. No hace falta enviar correos.
+  - Las cuentas nuevas **esperan la aprobación** de un administrador en «Equipo»; hasta entonces no ven nada.
   - Roles: **admin**, **operador** y **lector**.
   - Siempre queda al menos un admin; un admin puede traspasar el rol a otro.
 
@@ -40,9 +41,10 @@ Agenda compartida del **departamento aéreo de G.S.M., S.A.** Cada salida y cada
 | Pieza | Qué es |
 |---|---|
 | Web | `index.html` + `assets/` (React 18 sin compilación y CSS de Tailwind ya compilado), publicada gratis en **GitHub Pages** |
-| Datos, acceso y tiempo real | **Supabase** (PostgreSQL en la UE, Auth por código y Realtime) |
+| Datos, acceso y tiempo real | **Supabase** (PostgreSQL en la UE, Auth con contraseña, una función Edge para crear cuentas y Realtime) |
 | Seguridad | **RLS** en todas las tablas; las escrituras solo pasan por funciones que comprueban el rol; historial que no se puede modificar |
-| Esquema | `supabase/migrations/20261217090000_agenda_aerea.sql` |
+| Esquema | `supabase/migrations/` (se aplican en orden) |
+| Altas y contraseñas | `supabase/functions/cuentas` (función Edge con la clave secreta, que nunca sale de Supabase) |
 
 **El repositorio puede ser público** porque no contiene datos ni secretos. Los expedientes viven en Supabase, protegidos por las políticas de la base de datos. La clave de `config.js` es la *publishable*, pensada para ir en el navegador. Ver [docs/SEGURIDAD.md](docs/SEGURIDAD.md).
 
@@ -52,7 +54,7 @@ Sigue **[docs/PUESTA_EN_MARCHA.md](docs/PUESTA_EN_MARCHA.md)**:
 
 1. Crear el proyecto de Supabase.
 2. Ejecutar el SQL.
-3. Configurar el correo del código.
+3. Desplegar la función Edge `cuentas`.
 4. Rellenar `config.js`.
 5. Activar GitHub Pages.
 

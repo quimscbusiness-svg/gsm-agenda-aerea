@@ -11,7 +11,7 @@ const ROOT = new URL("../../", import.meta.url).pathname;
 const PORT = Number(process.argv[2] || 8899);
 const db = new PGlite();
 const STUB = `
-create role anon nologin; create role authenticated nologin; create role supabase_auth_admin nologin;
+create role anon nologin; create role authenticated nologin; create role supabase_auth_admin nologin; create role service_role nologin;
 create schema auth;
 create table auth.users (id uuid primary key default gen_random_uuid(), email text unique, raw_user_meta_data jsonb default '{}'::jsonb, created_at timestamptz default now());
 create function auth.uid() returns uuid language sql stable as $$ select nullif(coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub', '')::uuid $$;
@@ -25,6 +25,7 @@ await db.exec(STUB);
 for (const f of readdirSync(join(ROOT, "supabase/migrations")).filter((f) => f.endsWith(".sql")).sort()) await db.exec(readFileSync(join(ROOT, "supabase/migrations", f), "utf8"));
 
 const tokens = new Map(); // token -> {id,email}
+const passwords = new Map(); // email -> contraseña (solo pruebas)
 const clients = new Set(); // SSE {res, user}
 const presence = new Map(); // key -> {meta, user}
 let snap = { ops: new Map(), profiles: new Map() };
@@ -79,6 +80,52 @@ http.createServer(async (req, res) => {
       if (!u) return send(res, 403, { code: "otp_expired", message: "Token has expired or is invalid" });
       const t = randomUUID(); tokens.set(t, u);
       return send(res, 200, { access_token: t, user: u });
+    }
+    // Acceso con contraseña (imita a Supabase Auth).
+    if (p === "/sb/auth/password" && req.method === "POST") {
+      const { email, password } = await body(req), e = String(email || "").toLowerCase();
+      const u = (await db.query("select id, email from auth.users where lower(email) = $1", [e])).rows[0];
+      if (!u || passwords.get(e) !== password) return send(res, 400, { code: "invalid_credentials", message: "Invalid login credentials" });
+      const t = randomUUID(); tokens.set(t, u);
+      return send(res, 200, { access_token: t, user: u });
+    }
+    if (p === "/sb/auth/user" && req.method === "PUT") {
+      const u = userOf(req, url); if (!u) return send(res, 401, { message: "JWT expired" });
+      const { password } = await body(req);
+      if (passwords.get(u.email) === password) return send(res, 422, { code: "same_password", message: "New password should be different from the old password." });
+      passwords.set(u.email, password); return send(res, 200, { user: u });
+    }
+    // Copia de la función Edge «cuentas» (mismas reglas y mensajes) sobre la misma base de datos.
+    if (p === "/sb/functions/v1/cuentas" && req.method === "POST") {
+      const b = await body(req);
+      const fail = (code, error, message) => send(res, code, { error, message });
+      const emailOk = (e) => /^[a-z0-9._%+-]+@gsmsa\.es$/.test(e);
+      if (b.action === "registro") {
+        const email = String(b.email || "").trim().toLowerCase(), pw = String(b.password || ""), name = String(b.name || "").trim().slice(0, 80);
+        if (!emailOk(email)) return fail(400, "domain", "Usa tu correo corporativo @gsmsa.es.");
+        if (pw.length < 10 || !/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) return fail(400, "weak_password", "La contraseña debe tener al menos 10 caracteres.");
+        if (name.length < 2) return fail(400, "name", "Escribe tu nombre y apellido.");
+        if ((await db.query("select public.pending_signups() n")).rows[0].n >= 25) return fail(429, "too_many_pending", "Hay demasiadas cuentas esperando aprobación.");
+        if ((await db.query("select 1 from auth.users where lower(email) = $1", [email])).rows.length) return fail(409, "email_exists", "Ya hay una cuenta con ese correo. Entra con tu contraseña o pide a un administrador que te la restablezca.");
+        let id;
+        try { id = (await db.query("insert into auth.users (email, raw_user_meta_data) values ($1, $2) returning id", [email, { full_name: name }])).rows[0].id; }
+        catch (e) { return fail(400, "domain", "Solo pueden registrarse cuentas @gsmsa.es."); }
+        passwords.set(email, pw); await emitChanges();
+        const pr = (await db.query("select active, role from public.profiles where id = $1", [id])).rows[0];
+        return send(res, 201, { ok: true, active: pr.active, role: pr.role });
+      }
+      if (b.action === "restablecer") {
+        const u = userOf(req, url); if (!u) return fail(401, "auth", "Tienes que entrar en la agenda.");
+        const me = (await db.query("select id, email, role, active from public.profiles where id = $1", [u.id])).rows[0];
+        if (!me || me.role !== "admin" || !me.active) return fail(403, "forbidden", "Solo un administrador puede restablecer contraseñas.");
+        const t = (await db.query("select id, email from public.profiles where id = $1", [String(b.user_id || "")])).rows[0];
+        if (!t) return fail(404, "user", "Ese usuario no existe.");
+        if (t.id === me.id) return fail(400, "self", "Tu propia contraseña la cambias en «Mi cuenta».");
+        const pw = "Temp-" + randomUUID().slice(0, 8) + "-42"; passwords.set(t.email, pw);
+        await db.query("insert into public.audit_log (user_id, user_email, action, entity, key) values ($1, $2, 'user.password_reset', 'user', $3)", [me.id, me.email, t.email]);
+        return send(res, 200, { ok: true, password: pw });
+      }
+      return fail(400, "action", "Acción desconocida.");
     }
     if (p.startsWith("/sb/rpc/") && req.method === "POST") {
       const u = userOf(req, url); if (!u) return send(res, 401, { message: "JWT expired", code: "PGRST301" });

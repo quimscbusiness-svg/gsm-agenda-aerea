@@ -23,6 +23,13 @@
         session = r.data; localStorage.setItem(KEY, JSON.stringify(session)); emit("SIGNED_IN");
         return { data: { session }, error: null };
       },
+      signInWithPassword: async ({ email, password }) => {
+        const r = await call("/auth/password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
+        if (r.error) return { data: {}, error: r.error };
+        session = r.data; localStorage.setItem(KEY, JSON.stringify(session)); emit("SIGNED_IN");
+        return { data: { session }, error: null };
+      },
+      updateUser: async ({ password }) => { const r = await call("/auth/user", { method: "PUT", headers: auth({ "Content-Type": "application/json" }), body: JSON.stringify({ password }) }); return { data: r.data, error: r.error }; },
       signInWithOAuth: async () => ({ error: { message: "no disponible en pruebas" } }),
       signOut: async () => { session = null; localStorage.removeItem(KEY); emit("SIGNED_OUT"); return { error: null }; }
     };

@@ -23,53 +23,26 @@ Al terminar, el departamento tendrá una dirección del tipo `https://<tu-usuari
 4. Pega el contenido de `supabase/migrations/20261217090000_agenda_aerea.sql` y pulsa **Run**. Tiene que terminar sin errores.
 5. Ve a **Database → Security Advisor** y comprueba que no hay avisos de tablas sin RLS.
 
-## 2. Acceso por código
+## 2. Acceso con contraseña (sin enviar correos)
 
-**Authentication → Sign In / Providers → Email:**
-- **Enable Email provider:** activado.
-- **Confirm email:** activado.
-- **Email OTP Expiration:** `900` (15 minutos).
-- **Email OTP Length:** `6`.
+La agenda usa **correo @gsmsa.es + contraseña** y **aprobación del administrador**. No necesita servidor de correo.
 
-**Authentication → URL Configuration:**
-- **Site URL:** la dirección de GitHub Pages, por ejemplo `https://<tu-usuario>.github.io/gsm-agenda-aerea/`.
+1. Aplica también `supabase/migrations/20261217110000_acceso_contrasena.sql` (las cuentas nuevas entran sin acceso hasta que un admin las aprueba).
+2. Despliega la función Edge `supabase/functions/cuentas` con **verify_jwt desactivado** (la función comprueba ella misma quién llama):
+   ```bash
+   supabase functions deploy cuentas --no-verify-jwt --project-ref <ref>
+   ```
+   Usa la clave secreta que Supabase le da automáticamente (`SUPABASE_SECRET_KEYS`). **No pongas ninguna clave secreta en el repositorio.**
+3. Si publicas la web en otra dirección, añádela a `ORIGINS` en la función.
+4. La primera cuenta que se crea es la del administrador y entra directamente.
 
-**Authentication → Emails → Templates.** Cambia **«Magic Link»** y **«Confirm signup»** para que envíen el **código** y no un enlace. Los filtros de correo corporativos a veces «abren» los enlaces y los invalidan.
+## 3. Opcional: acceso por código de correo
 
-- **Asunto:** `Tu código de acceso a la agenda aérea`
-- **Cuerpo:**
-
-  ```html
-  <p>Tu código de acceso a la agenda aérea de GSM es:</p>
-  <p style="font-size:28px;font-weight:700;letter-spacing:6px">{{ .Token }}</p>
-  <p>Caduca en 15 minutos. Si no lo has pedido tú, ignora este correo.</p>
-  ```
-
-**Authentication → Hooks** (opcional, recomendado):
-- Añade **Before User Created** → tipo *Postgres* → función `public.hook_before_user_created`.
-- Así, quien intente registrarse con otro dominio verá un mensaje claro.
-- Sin el hook, el registro también se bloquea: lo hace el *trigger* de la base de datos.
-
-**Realtime → Settings:**
-- Desactiva **«Allow public access»**.
-- Así solo funcionan los canales privados, y el de la agenda (`agenda:equipo`) solo admite miembros.
-
-## 3. Correo para enviar los códigos (SMTP): imprescindible para los compañeros
-
-El correo integrado de Supabase **solo envía a los miembros de tu equipo de Supabase**. A los demás les sale «Email address not authorized». Para que cualquier compañero @gsmsa.es reciba su código, configura un SMTP en **Authentication → Emails → SMTP Settings**. Pide a informática una de estas dos opciones:
-
-| Opción | Qué necesita informática | Datos para Supabase |
-|---|---|---|
-| **A. Microsoft 365** (si GSM lo usa) | Un buzón, p. ej. `agenda@gsmsa.es`, con **SMTP AUTH** activado | Host `smtp.office365.com` · puerto `587` · usuario y contraseña de ese buzón · remitente `agenda@gsmsa.es` |
-| **B. Proveedor transaccional** (Brevo, Resend, Postmark…) | Verificar el dominio `gsmsa.es` en DNS (SPF/DKIM) | Host, puerto, usuario y clave que da el proveedor · remitente `agenda@gsmsa.es` |
-
-Después, en **Authentication → Rate Limits**, sube el límite de correos por hora (por ejemplo, a 60).
-
-> **Alternativa sin SMTP: «Entrar con Microsoft 365».**
-> - Informática registra una aplicación en **Microsoft Entra ID** con *redirect URI* `https://<proyecto>.supabase.co/auth/v1/callback`.
-> - Actívala en **Authentication → Providers → Azure** con el *Tenant URL* de GSM.
-> - Pon `microsoftLogin: true` en `config.js`.
-> - El dominio @gsmsa.es se sigue comprobando en la base de datos.
+Solo si informática da un servidor SMTP (Microsoft 365 o un proveedor transaccional):
+- **Authentication → Emails → SMTP Settings:** los datos del servidor.
+- **Templates** «Magic Link» y «Confirm signup» con `{{ .Token }}` (código, no enlace).
+- **URL Configuration:** Site URL = la dirección de la agenda.
+- En `config.js`, `accessMode: "code"`.
 
 ## 4. Configurar la web
 
@@ -108,14 +81,14 @@ Cada vez que cambies algo en `main`, los tests se repiten y la web se vuelve a p
 
 ## 6. Primer uso
 
-1. Entra tú primero con tu correo: serás **admin**.
-2. Escribe tu nombre cuando te lo pida.
+1. Crea tú la primera cuenta («¿Primera vez? Crea tu cuenta»): serás **admin**.
+2. Escribe tu nombre si te lo pide.
 3. **Carga los datos:** **Tabla → Importar CSV**, con el CSV de la agenda anterior (revisado contra SOLPORT).
    - Columnas admitidas: `expediente;tipo;cia;awb;origen;destino;salida;hora_salida;llegada;hora_llegada;pendiente;vuelos;bultos;kg;estado;cliente;responsable;notas`.
    - Puede faltar cualquiera salvo `expediente` y `salida`.
-4. **Equipo → Invitar a un compañero:** copia el enlace y compártelo.
-   - Por defecto, los nuevos entran como **operador** (pueden editar).
-   - Si prefieres aprobarlos tú, cambia «Los nuevos registros entran como» a **lector** y súbeles el rol a mano.
+4. **Equipo → Invitar a un compañero:** copia el enlace (abre directamente «Crea tu cuenta») y compártelo.
+   - Cada cuenta nueva aparece arriba en **Equipo** con el botón **Dar acceso**, y en la pestaña sale un aviso rojo con el número de pendientes.
+   - Al aprobarlas entran como **operador** (pueden editar), o como **lector** si lo cambias en «Los nuevos registros entran como».
 5. **Opcional:** añade la dirección como **pestaña «Sitio web»** en el canal de Teams del departamento.
 
 ## 7. Mantenimiento

@@ -2,9 +2,12 @@
 
 ## Entrar
 1. Abre el enlace de la agenda (también puede estar como pestaña en Teams).
-2. Escribe tu usuario de correo; el «@gsmsa.es» ya está puesto.
-3. Pulsa **Enviarme el código** y escribe el código de 6 cifras que te llega. Si no lo ves, mira en correo no deseado.
-4. La primera vez te pedirá tu nombre: así los demás sabrán quién hace cada cambio.
+2. **La primera vez**, pulsa **¿Primera vez? Crea tu cuenta**:
+   - escribe tu nombre y apellido y tu usuario de correo (el «@gsmsa.es» ya está puesto);
+   - elige una contraseña de al menos 10 caracteres, con letras y números;
+   - verás «Esperando aprobación» hasta que un administrador te dé acceso en **Equipo**. La pantalla se abre sola cuando lo hace.
+3. **Las demás veces**, escribe tu usuario y tu contraseña y pulsa **Entrar**.
+4. ¿Has olvidado la contraseña? Pide a un administrador que te la restablezca en **Equipo** (botón **Contraseña**). Te dará una temporal; cámbiala en **Mi cuenta** (pulsa tu nombre, arriba a la derecha).
 
 La sesión se queda abierta en tu navegador. Para cerrarla, usa **Salir**.
 
@@ -15,7 +18,7 @@ La sesión se queda abierta en tu navegador. Para cerrarla, usa **Salir**.
 - **Agenda:** salidas y llegadas por día, con hora local y vuelo. Botones **Día / 7 días / 30 días / Todo** y **Imprimir**.
 - **Calendario:** el mes entero.
 - **Tabla:** todos los expedientes. Pulsa una columna para ordenar.
-- **Equipo:** quién tiene acceso y quién está conectado (punto azul). Los admin gestionan los roles aquí.
+- **Equipo:** quién tiene acceso y quién está conectado (punto azul). Los admin aprueban las cuentas nuevas (**Dar acceso**), gestionan los roles y restablecen contraseñas aquí.
 
 ## Un expediente
 - **+ Operación** (o la tecla **N**) para crear uno.

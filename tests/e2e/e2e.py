@@ -23,13 +23,19 @@ CSV = "\ufeffexpediente;tipo;cia;awb;origen;destino;salida;hora_salida;llegada;h
 ]) + "\r\n"
 csv_path = os.path.join(tempfile.gettempdir(), "agenda_prueba.csv"); open(csv_path, "w", encoding="utf-8").write(CSV)
 
-def login(p, user, name):
+def register(p, user, name, pw, pw2=None):
     p.goto(BASE); p.wait_for_selector("text=Accede a tu agenda")
-    p.fill("#login-email", user); p.click("text=Enviarme el código")
-    p.wait_for_selector("#login-code"); p.fill("#login-code", "123456"); p.click("button:has-text('Entrar')")
-    p.wait_for_selector("text=¡Bienvenido a la agenda!", timeout=15000)
-    p.fill("input[placeholder='Nombre y apellido']", name); p.click("button:has-text('Guardar')")
-    p.wait_for_selector("text=Panel de operaciones")
+    p.click("text=¿Primera vez? Crea tu cuenta"); p.wait_for_selector("h1:has-text('Crea tu cuenta')")
+    p.fill("#reg-name", name); p.fill("#reg-email", user); p.fill("#reg-pw", pw); p.fill("#reg-pw2", pw2 or pw)
+    p.click("button:has-text('Crear cuenta')")
+
+def login(p, user, pw):
+    p.goto(BASE); p.wait_for_selector("text=Accede a tu agenda")
+    p.fill("#login-email", user); p.fill("#login-pw", pw); p.click("button[type=submit]:has-text('Entrar')")
+
+def approve(a, email):
+    a.click("nav >> text=Equipo"); a.wait_for_selector(f"li:has-text('{email}')", timeout=10000)
+    a.locator(f"li:has-text('{email}') >> button:has-text('Dar acceso')").click(); a.wait_for_selector("text=Usuario actualizado")
 
 with sync_playwright() as pw:
     b = pw.chromium.launch(executable_path=CHROME, args=["--no-sandbox"]) if CHROME else pw.chromium.launch()
@@ -39,24 +45,33 @@ with sync_playwright() as pw:
         pg = c.new_page(); pg.on("pageerror", lambda e: errors.append(str(e))); return c, pg
     cq, q = ctx(); cv, v = ctx()
 
-    # 1. Acceso: dominio, código incorrecto y correcto.
-    q.goto(BASE); q.wait_for_selector("text=Accede a tu agenda")
-    q.fill("#login-email", "alguien@gmail.com"); q.click("text=Enviarme el código")
-    ok(q.is_visible("text=Usa tu correo corporativo @gsmsa.es."), "acceso: el navegador rechaza correos de otro dominio")
-    q.screenshot(path=f"{OUT}/01_login.png")
-    q.fill("#login-email", "ana"); q.click("text=Enviarme el código"); q.wait_for_selector("#login-code")
-    q.fill("#login-code", "000000"); q.click("button:has-text('Entrar')")
-    q.wait_for_selector("text=El código no es correcto o ha caducado")
-    ok(True, "acceso: código incorrecto rechazado")
-    q.fill("#login-code", "123456"); q.click("button:has-text('Entrar')")
-    q.wait_for_selector("text=¡Bienvenido a la agenda!", timeout=15000)
-    q.fill("input[placeholder='Nombre y apellido']", "Ana Prueba"); q.click("button:has-text('Guardar')")
-    q.wait_for_selector("text=Panel de operaciones")
-    ok(q.locator("header >> text=admin").count() == 1, "acceso: el primer usuario es admin")
-    r = q.evaluate("fetch('/sb/auth/otp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'pirata@gmail.com'})}).then(r=>r.status)")
-    ok(r == 500, "acceso: el servidor (trigger SQL) rechaza otro dominio aunque se salte el navegador")
-    login(v, "luis", "Luis Prueba")
-    ok(v.locator("header >> text=operador").count() == 1, "acceso: el segundo usuario es operador")
+    # 1. Acceso: registro con correo @gsmsa.es + contraseña; aprobación del admin.
+    register(q, "alguien@gmail.com", "Alguien", "Agenda2026x")
+    ok(q.is_visible("text=Usa tu correo corporativo @gsmsa.es."), "registro: el navegador rechaza correos de otro dominio")
+    q.fill("#reg-email", "ana"); q.fill("#reg-pw", "corta1"); q.fill("#reg-pw2", "corta1"); q.click("button:has-text('Crear cuenta')")
+    ok(q.is_visible("text=La contraseña debe tener al menos 10 caracteres."), "registro: contraseña corta rechazada")
+    q.fill("#reg-pw", "Agenda2026ana"); q.fill("#reg-pw2", "Agenda2026otra"); q.click("button:has-text('Crear cuenta')")
+    ok(q.is_visible("text=Las dos contraseñas no coinciden."), "registro: contraseñas distintas rechazadas")
+    q.screenshot(path=f"{OUT}/01_registro.png")
+    q.fill("#reg-name", "Ana Prueba"); q.fill("#reg-pw2", "Agenda2026ana"); q.click("button:has-text('Crear cuenta')")
+    q.wait_for_selector("text=Panel de operaciones", timeout=15000)
+    ok(q.locator("header >> text=admin").count() == 1, "registro: la primera cuenta es admin y entra directamente")
+    r = q.evaluate("fetch('/sb/functions/v1/cuentas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'registro',email:'pirata@gmail.com',password:'Agenda2026x',name:'Pirata'})}).then(r=>r.status)")
+    ok(r == 400, "registro: el servidor rechaza otro dominio aunque se salte el navegador")
+    r = q.evaluate("fetch('/sb/functions/v1/cuentas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'registro',email:'ana@gsmsa.es',password:'Agenda2026zz',name:'Otra Ana'})}).then(r=>r.status)")
+    ok(r == 409, "registro: no se puede registrar dos veces el mismo correo")
+    register(v, "luis", "Luis Prueba", "Agenda2026luis")
+    v.wait_for_selector("text=Esperando aprobación", timeout=15000); ok(True, "aprobación: la cuenta nueva espera al admin")
+    v.screenshot(path=f"{OUT}/01b_espera.png")
+    ok(q.locator("nav >> text=Equipo >> span").inner_text() == "1" if q.locator("nav >> text=Equipo >> span").count() else False, "aprobación: Ana ve el aviso «1» en Equipo")
+    v.click("text=Salir"); v.wait_for_selector("text=Accede a tu agenda")
+    login(v, "luis", "Mala2026clave"); v.wait_for_selector("text=Correo o contraseña incorrectos."); ok(True, "acceso: contraseña incorrecta rechazada")
+    v.screenshot(path=f"{OUT}/01_login.png")
+    v.fill("#login-pw", "Agenda2026luis"); v.click("button[type=submit]:has-text('Entrar')"); v.wait_for_selector("text=Esperando aprobación")
+    approve(q, "luis@gsmsa.es"); q.screenshot(path=f"{OUT}/01c_aprobada.png")
+    v.click("text=Comprobar ahora"); v.wait_for_selector("text=Panel de operaciones", timeout=10000)
+    ok(v.locator("header >> text=operador").count() == 1, "aprobación: Luis entra como operador tras la aprobación")
+    q.click("nav >> text=Panel")
 
     # 2. Presencia: cada uno ve al otro conectado.
     q.wait_for_selector("header [title^='Luis Prueba']", timeout=10000); ok(True, "presencia: Ana ve a Luis conectado")
@@ -115,10 +130,25 @@ with sync_playwright() as pw:
     q.select_option("select[aria-label='Rol de ana@gsmsa.es']", "operador"); q.click("button:has-text('Sí, continuar')")
     q.wait_for_selector("text=Debe quedar al menos un administrador activo."); ok(True, "roles: no se puede quitar el último admin")
     q.screenshot(path=f"{OUT}/08_equipo.png", full_page=True)
+    # Contraseña olvidada: Ana crea una temporal; Luis entra con ella y la cambia.
+    q.click("button[aria-label='Restablecer la contraseña de luis@gsmsa.es']"); q.click("button:has-text('Crear contraseña temporal')")
+    q.wait_for_selector("h3:has-text('Contraseña temporal')"); tmp = q.locator("input[readonly].font-mono.text-lg").input_value()
+    ok(len(tmp) >= 10, "contraseña: el admin obtiene una contraseña temporal"); q.click("button:has-text('Hecho')")
+    v.goto(BASE); v.wait_for_selector("text=Panel de operaciones"); v.click("text=Salir"); v.wait_for_selector("text=Accede a tu agenda")
+    login(v, "luis", "Agenda2026luis"); v.wait_for_selector("text=Correo o contraseña incorrectos."); ok(True, "contraseña: la anterior deja de funcionar")
+    v.fill("#login-pw", tmp); v.click("button[type=submit]:has-text('Entrar')"); v.wait_for_selector("text=Panel de operaciones", timeout=10000)
+    v.click("header button[title='Mi cuenta']"); v.wait_for_selector("h3:has-text('Mi cuenta')")
+    v.fill("input[autocomplete=new-password] >> nth=0", "Nueva2026luis"); v.fill("input[autocomplete=new-password] >> nth=1", "Nueva2026luis")
+    v.click("button:has-text('Cambiar contraseña')"); v.wait_for_selector("text=Contraseña cambiada"); v.click("button:has-text('Cerrar')")
+    v.click("text=Salir"); v.wait_for_selector("text=Accede a tu agenda"); login(v, "luis", "Nueva2026luis")
+    v.wait_for_selector("text=Panel de operaciones", timeout=10000); ok(True, "contraseña: Luis la cambia en «Mi cuenta» y entra con la nueva")
+    r = v.evaluate("(async()=>{const s=JSON.parse(localStorage.getItem('fake-sb-session'));const r=await fetch('/sb/functions/v1/cuentas',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+s.access_token},body:JSON.stringify({action:'restablecer',user_id:'00000000-0000-0000-0000-000000000000'})});return r.status})()")
+    ok(r == 403, "contraseña: un no administrador no puede restablecer contraseñas")
 
     # 7. Agenda y móvil.
     q.click("nav >> text=Agenda"); q.wait_for_selector("h1:has-text('Agenda')"); q.screenshot(path=f"{OUT}/09_agenda.png", full_page=True)
-    cm, m = ctx(390, 844); login(m, "marta", "Marta Prueba")
+    cm, m = ctx(390, 844); register(m, "marta", "Marta Prueba", "Agenda2026marta"); m.wait_for_selector("text=Esperando aprobación", timeout=15000)
+    approve(q, "marta@gsmsa.es"); m.click("text=Comprobar ahora"); m.wait_for_selector("text=Panel de operaciones", timeout=10000)
     m.click("nav >> text=Agenda"); m.wait_for_selector("h1:has-text('Agenda')")
     sw = m.evaluate("document.documentElement.scrollWidth"); ok(sw <= 390, f"móvil: sin desbordamiento ({sw})")
     m.screenshot(path=f"{OUT}/10_movil_agenda.png", full_page=True)

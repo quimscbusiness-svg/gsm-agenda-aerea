@@ -16,7 +16,9 @@
 | Capa | Qué impide | Dónde está | Probado en |
 |---|---|---|---|
 | Navegador | Escribir un correo que no sea @gsmsa.es | `assets/app.js` (`emailOk`) | E2E |
-| **Código por correo** | Entrar con un correo que no es tuyo: hay que leer el código en ese buzón | Supabase Auth | — |
+| **Aprobación del admin** | Que alguien que se registre con un correo @gsmsa.es inventado o ajeno vea nada: entra sin acceso hasta que un admin lo aprueba | `handle_new_user` (`require_approval`) + RLS | `db.test` 2 · E2E |
+| **Contraseña** | Mínimo 10 caracteres con letras y números; Supabase la guarda cifrada (bcrypt) y limita los intentos | función `cuentas` + Supabase Auth | E2E |
+| **Función `cuentas`** | Crear cuentas de otro dominio, saturar el registro (máx. 25 pendientes) o restablecer contraseñas sin ser admin | `supabase/functions/cuentas` | E2E (copia) · prueba en vivo |
 | **Trigger de alta** | Crear una cuenta de otro dominio aunque se salten la web | `handle_new_user` | `db.test` 1 · E2E |
 | Hook *Before User Created* | Lo mismo, con un mensaje claro | `hook_before_user_created` | `db.test` 2 |
 | Cambio de correo | Cambiar el email de una cuenta a otro dominio | `guard_user_email` | `db.test` 8 |
@@ -32,10 +34,10 @@
 
 ## Qué no cubre (y cómo se gestiona)
 
-- **Cualquier persona con correo @gsmsa.es puede registrarse.** Es lo que se pidió.
-  - Para aprobar a mano, en **Equipo** pon «Los nuevos registros entran como: lector».
-  - Para cortar el acceso a alguien, desmárcalo como activo.
-- **La seguridad del buzón de correo es la del correo corporativo.** Si alguien entra en un buzón @gsmsa.es, puede pedir el código. Activar el MFA del correo corporativo lo mitiga.
+- **El registro no comprueba que el buzón sea tuyo** (no se envían correos). Por eso cada cuenta nueva necesita la aprobación de un admin: **da acceso solo a quien reconozcas**.
+  - Para cortar el acceso a alguien, desmárcalo en la columna «Acceso».
+  - Si alguien registra el correo de un compañero antes que él, restablece la contraseña de esa cuenta y dásela al compañero de verdad.
+- **Más adelante, con SMTP:** si informática da un servidor de correo, se puede volver al acceso por código (`accessMode: "code"` en `config.js`), que sí comprueba el buzón.
 - **La cuenta de Supabase y la de GitHub son la llave maestra.** Actívales la verificación en dos pasos (2FA/MFA). Valora añadir un segundo propietario en la organización de Supabase.
 - **El repositorio público expone el código, no los datos.** Que alguien lea el SQL no le da acceso: las políticas se aplican en el servidor.
 

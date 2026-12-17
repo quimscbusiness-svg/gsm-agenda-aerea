@@ -4,7 +4,8 @@
 const { useEffect, useRef, useState } = React;
 const h = React.createElement, Frag = React.Fragment;
 const G = window.GSM;
-const CFG = Object.assign({ supabaseUrl: "", supabaseKey: "", allowedDomain: "gsmsa.es", microsoftLogin: false, pollSeconds: 30 }, window.GSM_CONFIG || {});
+const CFG = Object.assign({ supabaseUrl: "", supabaseKey: "", allowedDomain: "gsmsa.es", accessMode: "password", microsoftLogin: false, pollSeconds: 30 }, window.GSM_CONFIG || {});
+const PWD = CFG.accessMode !== "code";
 const DOMAIN = String(CFG.allowedDomain || "gsmsa.es").toLowerCase();
 const DEMO = /(?:^|[?&])demo(?:[=&]|$)/.test(location.search.slice(1));
 const cx = (...a) => a.filter(Boolean).join(" ");
@@ -37,6 +38,11 @@ const toDb = (o) => { const r = {}; G.FIELDS.forEach((k) => { if (k in o) r[k] =
 function errText(e) {
   const m = String((e && (e.message || e.error_description)) || e || ""), c = e && (e.code || e.error_code);
   if (e && e.conflict) return "Otro compañero ha cambiado este expediente.";
+  if (e && e.friendly) return m;
+  if (c === "invalid_credentials" || /invalid login credentials/i.test(m)) return "Correo o contraseña incorrectos.";
+  if (c === "email_not_confirmed") return "Esta cuenta aún no está confirmada. Pide ayuda a un administrador.";
+  if (c === "same_password") return "La nueva contraseña tiene que ser distinta de la actual.";
+  if (c === "weak_password" || /password should be|weak password/i.test(m)) return "La contraseña es demasiado débil: usa al menos 10 caracteres, con letras y números.";
   if (c === "email_address_not_authorized" || /not authorized/i.test(m)) return "El correo de la agenda aún no puede enviar a esta dirección: falta configurar el servidor de correo (SMTP). Avisa al administrador.";
   if (c === "over_email_send_rate_limit" || c === "over_request_rate_limit" || /rate limit|429/i.test(m)) return "Demasiados intentos seguidos. Espera un minuto y vuelve a probar.";
   if (c === "otp_expired" || /expired|invalid.*(otp|token)|token.*invalid/i.test(m)) return "El código no es correcto o ha caducado. Pide uno nuevo.";
@@ -51,8 +57,21 @@ const conflictErr = (item) => Object.assign(new Error("conflict"), { conflict: t
 function makeSupabase() {
   const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "pkce" } });
   const ok = ({ data, error }) => { if (error) throw error; return data; };
+  // Función Edge «cuentas»: la clave pública va solo en «apikey»; la sesión, en Authorization.
+  const fn = async (action, body, asUser) => {
+    const headers = { "Content-Type": "application/json", apikey: CFG.supabaseKey };
+    if (asUser) { const s = ok(await sb.auth.getSession()).session; if (!s) throw Object.assign(new Error("Tu sesión ha caducado. Vuelve a entrar."), { friendly: true }); headers.Authorization = "Bearer " + s.access_token; }
+    const r = await fetch(`${CFG.supabaseUrl}/functions/v1/cuentas`, { method: "POST", headers, body: JSON.stringify({ action, ...body }) });
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    if (!r.ok) throw Object.assign(new Error(j.message || `Error ${r.status}`), { code: j.error, status: r.status, friendly: !!j.message });
+    return j;
+  };
   return {
     kind: "supabase",
+    signInPassword: async (email, password) => ok(await sb.auth.signInWithPassword({ email, password })),
+    register: (email, password, name) => fn("registro", { email, password, name }),
+    resetPassword: (id) => fn("restablecer", { user_id: id }, true),
+    changePassword: async (password) => ok(await sb.auth.updateUser({ password })),
     getSession: async () => ok(await sb.auth.getSession()).session,
     onAuth: (cb) => { const { data } = sb.auth.onAuthStateChange((ev, s) => setTimeout(() => cb(ev, s), 0)); return () => data.subscription.unsubscribe(); },
     sendCode: async (email) => ok(await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } })),
@@ -123,6 +142,9 @@ function makeDemo() {
     getSession: async () => (signed ? { user: { email: me.email } } : null),
     onAuth: (cb) => { authCb = cb; return () => (authCb = null); },
     sendCode: async () => {}, verifyCode: async () => { signed = true; later(() => authCb && authCb("SIGNED_IN", {})); },
+    signInPassword: async () => { signed = true; later(() => authCb && authCb("SIGNED_IN", {})); },
+    register: async () => ({ ok: true, active: true }), changePassword: async () => {},
+    resetPassword: async () => ({ ok: true, password: "Demo-2468-Xk7p-35" }),
     microsoft: async () => {}, signOut: async () => { signed = false; later(() => authCb && authCb("SIGNED_OUT", null)); },
     me: async () => ({ ...people.find((p) => p.id === me.id), allowed_domain: DOMAIN, default_role: me.default_role }),
     setName: async (n) => { people = people.map((p) => (p.id === me.id ? { ...p, full_name: n } : p)); later(() => H && H.personUpsert(people.find((p) => p.id === me.id))); },
@@ -224,6 +246,12 @@ function useAgenda() {
     })();
     return () => { off(); if (sub.current) sub.current.close(); };
   }, []);
+  // Cuenta pendiente de aprobación: comprueba sola cada 20 s si ya tiene acceso.
+  useEffect(() => {
+    if (phase !== "inactive") return;
+    const t = setInterval(() => { if (document.visibilityState === "visible") enter(); }, 20000);
+    return () => clearInterval(t);
+  }, [phase]);
   // Red de seguridad: si el tiempo real se corta, recarga cada pollSeconds; y siempre al volver a la pestaña.
   useEffect(() => {
     if (phase !== "ready") return;
@@ -244,6 +272,8 @@ function useAgenda() {
     history: (key, limit) => B.current.history(key, limit),
     track: (x) => sub.current && sub.current.track(x),
     sendCode: (e) => B.current.sendCode(e), verifyCode: (e, c) => B.current.verifyCode(e, c), microsoft: () => B.current.microsoft(),
+    signInPassword: (e, p) => B.current.signInPassword(e, p), register: (e, p, n) => B.current.register(e, p, n),
+    resetPassword: (id) => B.current.resetPassword(id), changePassword: (p) => B.current.changePassword(p), recheck: () => enter(),
     signOut: () => B.current.signOut(), reload: () => loadAll()
   };
   return { phase, me, ops, people, recent, rt, online, err, sync, api };
@@ -302,7 +332,7 @@ function Shell({ children }) {
       h("p", { className: "text-xs text-ink/55" }, "Gestión de Servicios Marítimos, Aéreos y Terrestres, S.A.")),
     h("div", { className: "flex items-center justify-center p-5" }, h("div", { className: "w-full max-w-sm rounded-2xl border border-line bg-white p-7" }, h("span", { className: "md:hidden" }, h(Brand)), children)));
 }
-function Login({ api }) {
+function CodeLogin({ api }) {
   const [step, setStep] = useState("email"), [user, setUser] = useState(""), [code, setCode] = useState(""), [busy, setBusy] = useState(false), [msg, setMsg] = useState(""), [wait, setWait] = useState(0);
   const email = (user.includes("@") ? user : `${user}@${DOMAIN}`).trim().toLowerCase();
   useEffect(() => { if (!wait) return; const t = setTimeout(() => setWait(wait - 1), 1000); return () => clearTimeout(t); }, [wait]);
@@ -342,6 +372,63 @@ function Login({ api }) {
         h("button", { type: "button", disabled: wait > 0 || busy, onClick: () => send(), className: "text-glacier-700 underline disabled:text-ink/40 disabled:no-underline" }, wait > 0 ? `Reenviar en ${wait} s` : "Reenviar código"))),
     msg && h("p", { role: "alert", className: "mt-4 rounded-lg border border-racing bg-racing/10 px-3 py-2 text-sm text-racing" }, msg),
     h("p", { className: "mt-5 text-xs text-ink/50" }, `Solo pueden entrar cuentas @${DOMAIN}. Tus datos de acceso los gestiona Supabase; la agenda no guarda contraseñas.`));
+}
+const pwProblem = (p) => (String(p).length < 10 ? "La contraseña debe tener al menos 10 caracteres." : new TextEncoder().encode(p).length > 72 ? "La contraseña es demasiado larga (máximo 72 caracteres)." : !/[A-Za-zÀ-ÿ]/.test(p) || !/[0-9]/.test(p) ? "La contraseña debe tener letras y números." : "");
+const UserField = ({ id, user, setUser }) => h(Frag, null,
+  h("label", { htmlFor: id, className: "mt-5 block text-xs text-ink/65" }, "Correo corporativo"),
+  h("div", { className: "mt-1 flex items-stretch overflow-hidden rounded-lg border border-line bg-polar focus-within:ring-2 focus-within:ring-ink" },
+    h("input", { id, type: "text", inputMode: "email", autoComplete: "username", autoCapitalize: "none", spellCheck: false, value: user, onChange: (e) => setUser(e.target.value.trim()), placeholder: "nombre", className: "min-w-0 flex-1 bg-transparent px-3 py-2.5 text-base text-ink focus:outline-none" }),
+    !user.includes("@") && h("span", { className: "flex items-center border-l border-line bg-glacier-50 px-3 text-sm text-ink/70" }, "@" + DOMAIN)));
+const PwField = ({ id, label, value, set, auto, show }) => h(Frag, null,
+  h("label", { htmlFor: id, className: "mt-4 block text-xs text-ink/65" }, label),
+  h("input", { id, type: show ? "text" : "password", autoComplete: auto, value, onChange: (e) => set(e.target.value), className: cx(inp, "mt-1 w-full py-2.5 text-base") }));
+function Login({ api }) {
+  const [mode, setMode] = useState(/(?:^|[?&])registro(?:[=&]|$)/.test(location.search.slice(1)) ? "crear" : "entrar");
+  const [user, setUser] = useState(""), [pw, setPw] = useState(""), [pw2, setPw2] = useState(""), [name, setName] = useState(""), [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
+  const email = (user.includes("@") ? user : `${user}@${DOMAIN}`).trim().toLowerCase();
+  const go = (m) => { setMode(m); setMsg(""); setPw(""); setPw2(""); };
+  const entrar = async (ev) => {
+    ev.preventDefault(); setMsg("");
+    if (!emailOk(email)) return setMsg(`Usa tu correo corporativo @${DOMAIN}.`);
+    if (!pw) return setMsg("Escribe tu contraseña.");
+    setBusy(true);
+    try { await api.signInPassword(email, pw); } catch (e) { setMsg(errText(e)); setBusy(false); }
+  };
+  const crear = async (ev) => {
+    ev.preventDefault(); setMsg("");
+    if (name.trim().length < 2) return setMsg("Escribe tu nombre y apellido.");
+    if (!emailOk(email)) return setMsg(`Usa tu correo corporativo @${DOMAIN}.`);
+    const p = pwProblem(pw); if (p) return setMsg(p);
+    if (pw !== pw2) return setMsg("Las dos contraseñas no coinciden.");
+    setBusy(true);
+    try { await api.register(email, pw, name.trim()); await api.signInPassword(email, pw); }
+    catch (e) { setMsg(errText(e)); setBusy(false); }
+  };
+  const showBox = h("label", { className: "mt-3 flex items-center gap-2 text-xs text-ink/65" }, h("input", { type: "checkbox", checked: show, onChange: (e) => setShow(e.target.checked) }), "Mostrar contraseña");
+  return h(Shell, null,
+    mode === "entrar" ? h("form", { onSubmit: entrar, noValidate: true },
+      h("h1", { className: "mt-4 text-2xl font-semibold tracking-[-0.03em]" }, "Accede a tu agenda"),
+      h("p", { className: "mt-1 text-sm text-ink/60" }, "Entra con tu correo de GSM y tu contraseña."),
+      h(UserField, { id: "login-email", user, setUser }),
+      h(PwField, { id: "login-pw", label: "Contraseña", value: pw, set: setPw, auto: "current-password", show }),
+      showBox,
+      h("button", { type: "submit", disabled: busy || !user, className: cx(btnR, "mt-5 w-full py-3 text-base") }, busy ? "Entrando…" : "Entrar"),
+      h("button", { type: "button", onClick: () => go("crear"), className: cx(btnW, "mt-3 w-full py-2.5") }, "¿Primera vez? Crea tu cuenta"),
+      h("p", { className: "mt-4 text-xs text-ink/55" }, "¿Has olvidado la contraseña? Pide a un administrador del departamento que te la restablezca desde «Equipo»."))
+    : h("form", { onSubmit: crear, noValidate: true },
+      h("h1", { className: "mt-4 text-2xl font-semibold tracking-[-0.03em]" }, "Crea tu cuenta"),
+      h("p", { className: "mt-1 text-sm text-ink/60" }, "Con tu correo de GSM. Después, un administrador del departamento aéreo aprueba tu acceso."),
+      h("label", { htmlFor: "reg-name", className: "mt-5 block text-xs text-ink/65" }, "Nombre y apellido"),
+      h("input", { id: "reg-name", value: name, onChange: (e) => setName(e.target.value), maxLength: 80, autoComplete: "name", className: cx(inp, "mt-1 w-full py-2.5 text-base") }),
+      h(UserField, { id: "reg-email", user, setUser }),
+      h(PwField, { id: "reg-pw", label: "Contraseña (mínimo 10 caracteres, letras y números)", value: pw, set: setPw, auto: "new-password", show }),
+      h(PwField, { id: "reg-pw2", label: "Repite la contraseña", value: pw2, set: setPw2, auto: "new-password", show }),
+      showBox,
+      h("button", { type: "submit", disabled: busy, className: cx(btnR, "mt-5 w-full py-3 text-base") }, busy ? "Creando la cuenta…" : "Crear cuenta"),
+      h("button", { type: "button", onClick: () => go("entrar"), className: "mt-4 text-xs text-glacier-700 underline" }, "Ya tengo cuenta: entrar")),
+    msg && h("p", { role: "alert", className: "mt-4 rounded-lg border border-racing bg-racing/10 px-3 py-2 text-sm text-racing" }, msg),
+    h("p", { className: "mt-5 text-xs text-ink/50" }, `Solo cuentas @${DOMAIN}. Supabase guarda la contraseña cifrada: nadie del equipo puede verla.`));
 }
 const Notice = ({ title, children }) => h(Shell, null, h("h1", { className: "mt-4 text-2xl font-semibold tracking-[-0.03em]" }, title), children);
 
@@ -405,7 +492,7 @@ function Panel({ ops, open, go, recent, nameOf, meId }) {
       rev.length > 0 && h(Pnl, { className: "lg:col-span-3", t: "Por revisar", d: "Expedientes activos con datos por completar o confirmar" },
         h("ul", { className: "grid gap-1.5 md:grid-cols-2" }, rev.map(({ o, why }) => row(o, [h("b", { key: 1, className: "font-mono text-xs" }, o.e), h("span", { key: 2, className: "whitespace-nowrap text-xs text-ink/60" }, o.o || "—", " → ", o.d || "—"), h("span", { key: 3, className: "ml-auto text-right text-xs font-medium text-racing" }, why.join(" · "))]))))));
 }
-const ACT = { create: "creó", update: "modificó", delete: "eliminó", login: "entró", "user.signup": "se registró", "user.update": "cambió el usuario", "settings.update": "cambió los ajustes" };
+const ACT = { create: "creó", update: "modificó", delete: "eliminó", login: "entró", "user.signup": "se registró", "user.update": "cambió el usuario", "user.password_reset": "restableció la contraseña de", "settings.update": "cambió los ajustes" };
 
 function Row({ e, open, cw, edit, del, nameOf, editing }) {
   const { o, k, t } = e, [arm, setArm] = useState(false);
@@ -472,33 +559,56 @@ function Tabla({ L, open, nameOf }) {
 /* ---------- Equipo: usuarios, ajustes e historial ---------- */
 function Team({ me, people, onlineIds, api, flash }) {
   const admin = me.role === "admin";
-  const [audit, setAudit] = useState(null), [ask, setAsk] = useState(null);
-  const url = location.origin + location.pathname.replace(/index\.html$/, "");
+  const [audit, setAudit] = useState(null), [ask, setAsk] = useState(null), [rst, setRst] = useState(null), [tmp, setTmp] = useState(null), [rbusy, setRbusy] = useState(false);
+  const url = location.origin + location.pathname.replace(/index\.html$/, "") + (PWD ? "?registro" : "");
+  const pending = people.filter((u) => !u.active);
+  const doReset = async () => {
+    setRbusy(true);
+    try { const r = await api.resetPassword(rst.id); setTmp({ u: rst, password: r.password }); setRst(null); if (admin) api.history(null, 200).then(setAudit).catch(() => {}); }
+    catch (e) { flash(errText(e)); setRst(null); } finally { setRbusy(false); }
+  };
   useEffect(() => { if (admin) api.history(null, 200).then(setAudit).catch(() => setAudit([])); }, [admin]);
   const change = (u, p) => (u.id === me.id && ((p.role && p.role !== "admin") || p.active === false) ? setAsk({ u, p }) : doChange(u, p));
   const doChange = async (u, p) => { try { await api.updateUser(u.id, p); flash("Usuario actualizado"); if (admin) api.history(null, 200).then(setAudit).catch(() => {}); } catch (e) { flash(errText(e)); } };
   const admins = people.filter((u) => u.role === "admin" && u.active).length;
   const sorted = [...people].sort((a, b) => (b.active - a.active) || (a.full_name || a.email).localeCompare(b.full_name || b.email));
   return h("div", { className: "grid grid-cols-1 gap-4 lg:grid-cols-3" },
+    admin && pending.length > 0 && h("section", { className: "rounded-2xl border border-racing bg-racing/5 p-5 lg:col-span-3", "aria-label": "Cuentas sin acceso" },
+      h("h2", { className: "text-base font-semibold" }, pending.length === 1 ? "1 cuenta espera tu aprobación" : `${pending.length} cuentas esperan tu aprobación`),
+      h("p", { className: "mt-0.5 text-xs text-ink/60" }, "Da acceso solo a compañeros que reconozcas. Si no conoces a alguien, déjalo sin acceso."),
+      h("ul", { className: "mt-3 space-y-2" }, pending.map((u) => h("li", { key: u.id, className: "flex flex-wrap items-center gap-3 rounded-xl bg-white px-3 py-2 text-sm" },
+        h("span", { className: "min-w-0 flex-1" }, h("b", null, u.full_name || "Sin nombre"), " ", h("span", { className: "font-mono text-xs text-ink/60" }, u.email), u.created_at ? h("span", { className: "ml-2 text-xs text-ink/50" }, "· registrado ", fmtAgo(u.created_at)) : null),
+        h("button", { onClick: () => doChange(u, { active: true }), className: btnR }, "Dar acceso"))))),
     h(Pnl, { className: "lg:col-span-2", t: "Equipo del departamento", d: admin ? `Solo cuentas @${DOMAIN}. Siempre queda al menos un administrador activo (ahora: ${admins}).` : "Compañeros con acceso a la agenda." },
       h("div", { className: "overflow-x-auto" }, h("table", { className: "w-full min-w-[600px] border-collapse text-sm" },
-        h("thead", null, h("tr", null, ["", "Nombre", "Correo", "Rol", "Activo", "Última visita"].map((x, i) => h("th", { key: i, className: "bg-glacier-50 px-3 py-2 text-left text-xs font-semibold text-ink/80" }, x)))),
+        h("thead", null, h("tr", null, ["", "Nombre", "Correo", "Rol", "Acceso", "Última visita", ...(admin && PWD ? [""] : [])].map((x, i) => h("th", { key: i, className: "bg-glacier-50 px-3 py-2 text-left text-xs font-semibold text-ink/80" }, x)))),
         h("tbody", null, sorted.map((u) => h("tr", { key: u.id, className: cx("border-t border-line", !u.active && "opacity-50") },
           h("td", { className: "px-3 py-2" }, h("span", { className: cx("inline-block h-2.5 w-2.5 rounded-full", onlineIds.includes(u.id) ? "bg-glacier-500" : "bg-line"), title: onlineIds.includes(u.id) ? "Conectado ahora" : "Desconectado" })),
           h("td", { className: "px-3 py-2" }, u.full_name || "—", u.id === me.id && h("span", { className: "ml-1 text-xs text-ink/50" }, "(tú)")),
           h("td", { className: "px-3 py-2 font-mono text-xs" }, u.email),
           h("td", { className: "px-3 py-2" }, admin ? h("select", { "aria-label": `Rol de ${u.email}`, value: u.role, onChange: (e) => change(u, { role: e.target.value }), className: cx(inp, "w-auto") }, ["admin", "operador", "lector"].map((r) => h("option", { key: r, value: r }, r))) : u.role),
           h("td", { className: "px-3 py-2" }, admin ? h("input", { type: "checkbox", "aria-label": `Activo ${u.email}`, checked: !!u.active, onChange: (e) => change(u, { active: e.target.checked }) }) : u.active ? "sí" : "no"),
-          h("td", { className: "whitespace-nowrap px-3 py-2 text-xs text-ink/60" }, u.last_seen_at ? fmtAgo(u.last_seen_at) : "—")))))),
+          h("td", { className: "whitespace-nowrap px-3 py-2 text-xs text-ink/60" }, u.last_seen_at ? fmtAgo(u.last_seen_at) : "—"),
+          admin && PWD && h("td", { className: "px-3 py-2 text-right" }, u.id !== me.id && h("button", { onClick: () => setRst(u), className: cx(fbtn, "border-line bg-white px-2 py-1 text-xs text-ink hover:border-glacier-500"), "aria-label": `Restablecer la contraseña de ${u.email}` }, "Contraseña"))))))),
       h("p", { className: "mt-3 text-xs text-ink/55" }, "admin: todo, incluido el equipo · operador: crear, editar, importar y exportar · lector: solo consulta. Para traspasar la administración, nombra admin a otra persona y después cambia tu rol.")),
     h("div", { className: "space-y-4" },
-      h(Pnl, { t: "Invitar a un compañero", d: `Comparte este enlace. Entra con su correo @${DOMAIN} y queda registrado.` },
+      h(Pnl, { t: "Invitar a un compañero", d: PWD ? `Comparte este enlace. Crea su cuenta con su correo @${DOMAIN} y después tú le das acceso aquí.` : `Comparte este enlace. Entra con su correo @${DOMAIN} y queda registrado.` },
         h("div", { className: "flex gap-2" }, h("input", { readOnly: true, value: url, className: cx(inp, "min-w-0 flex-1 font-mono text-xs"), onFocus: (e) => e.target.select() }),
           h("button", { className: btnW, onClick: () => navigator.clipboard.writeText(url).then(() => flash("Enlace copiado"), () => flash("Cópialo a mano")) }, "Copiar")),
         admin && h("label", { className: "mt-4 flex flex-col gap-1 text-xs text-ink/65" }, "Los nuevos registros entran como",
           h("select", { value: me.default_role || "operador", onChange: (e) => api.setDefaultRole(e.target.value).then(() => flash("Ajuste guardado"), (er) => flash(errText(er))), className: cx(inp, "w-full") }, h("option", { value: "operador" }, "operador (pueden editar)"), h("option", { value: "lector" }, "lector (solo consulta; tú decides quién edita)")))),
       admin && h(Pnl, { t: "Historial completo", d: "Últimos 200 movimientos (expedientes, usuarios y accesos)" },
         !audit ? h("p", { className: "text-sm text-ink/50" }, "Cargando…") : audit.length ? h("ol", { className: "max-h-[420px] space-y-2 overflow-y-auto text-xs" }, audit.map((x) => h("li", { key: x.id, className: "rounded-lg bg-polar px-3 py-2" }, h("span", { className: "text-ink/55" }, fmtDT(x.at)), h("br"), h("b", null, x.user_email || "sistema"), " ", ACT[x.action] || x.action, " ", h("span", { className: "font-mono" }, x.key || ""), x.fields && x.fields.length ? h("span", { className: "text-ink/55" }, " (", x.fields.map((k) => G.LABEL[k] || k).join(", "), ")") : null, x.via === "import" ? h("span", { className: "text-ink/55" }, " · CSV") : null))) : h("p", { className: "text-sm text-ink/50" }, "Sin movimientos."))),
+    rst && h(Modal, { label: "Restablecer contraseña", close: () => setRst(null) },
+      h("h3", { className: "text-lg font-semibold" }, "¿Restablecer la contraseña?"),
+      h("p", { className: "mt-2 text-sm text-ink/70" }, "Se creará una contraseña temporal para ", h("b", null, rst.full_name || rst.email), ". La anterior dejará de funcionar. Dásela en persona o por Teams, y pídele que la cambie en «Mi cuenta»."),
+      h("div", { className: "mt-5 flex justify-end gap-2" }, h("button", { onClick: () => setRst(null), className: btnW }, "Cancelar"), h("button", { onClick: doReset, disabled: rbusy, className: btnR }, rbusy ? "Creando…" : "Crear contraseña temporal"))),
+    tmp && h(Modal, { label: "Contraseña temporal", close: () => setTmp(null) },
+      h("h3", { className: "text-lg font-semibold" }, "Contraseña temporal"),
+      h("p", { className: "mt-1 text-sm text-ink/65" }, "Para ", h("b", null, tmp.u.full_name || tmp.u.email), ". Solo se muestra esta vez."),
+      h("div", { className: "mt-4 flex gap-2" }, h("input", { readOnly: true, value: tmp.password, className: cx(inp, "min-w-0 flex-1 py-2 text-center font-mono text-lg tracking-wider"), onFocus: (e) => e.target.select() }),
+        h("button", { className: btnW, onClick: () => navigator.clipboard.writeText(tmp.password).then(() => flash("Copiada"), () => flash("Cópiala a mano")) }, "Copiar")),
+      h("div", { className: "mt-5 flex justify-end" }, h("button", { onClick: () => setTmp(null), className: btnR }, "Hecho"))),
     ask && h(Modal, { label: "Confirmar", close: () => setAsk(null) },
       h("h3", { className: "text-lg font-semibold" }, "¿Seguro?"),
       h("p", { className: "mt-2 text-sm text-ink/70" }, ask.p.active === false ? "Vas a desactivar tu propia cuenta y perderás el acceso." : "Vas a quitarte el rol de administrador. Antes, asegúrate de que otra persona es admin."),
@@ -545,6 +655,17 @@ function Main({ A }) {
   const [v, setV] = useState(hashView()), [F, setF] = useState(F0), [, setTick] = useState(0);
   const [a0, setA0] = useState(TODAY), [cur, setCur] = useState(TODAY), [form, setForm] = useState(null), [fmsg, setFmsg] = useState(null), [detE, setDetE] = useState(null), [arm, setArm] = useState(0);
   const [msg, setMsg] = useState(""), [imp, setImp] = useState(null), [busy, setBusy] = useState(false), [mail, setMail] = useState(null), [askName, setAskName] = useState(!me.full_name), [nm, setNm] = useState("");
+  const [acct, setAcct] = useState(false), [anm, setAnm] = useState(""), [np, setNp] = useState(""), [np2, setNp2] = useState(""), [amsg, setAmsg] = useState(null), [abusy, setAbusy] = useState(false);
+  const openAcct = () => { setAnm(me.full_name || ""); setNp(""); setNp2(""); setAmsg(null); setAcct(true); };
+  const saveName = async (e) => { e.preventDefault(); if (!anm.trim()) return; try { await api.setName(anm.trim()); flash("Nombre guardado"); } catch (er) { setAmsg({ t: "err", m: [errText(er)] }); } };
+  const savePw = async (e) => {
+    e.preventDefault(); setAmsg(null);
+    const pr = pwProblem(np); if (pr) return setAmsg({ t: "err", m: [pr] });
+    if (np !== np2) return setAmsg({ t: "err", m: ["Las dos contraseñas no coinciden."] });
+    setAbusy(true);
+    try { await api.changePassword(np); setNp(""); setNp2(""); setAmsg({ t: "ok", m: ["Contraseña cambiada. Úsala la próxima vez que entres."] }); }
+    catch (er) { setAmsg({ t: "err", m: [errText(er)] }); } finally { setAbusy(false); }
+  };
   const fi = useRef(null), mt = useRef(null), qref = useRef(null);
   const cw = me.role === "admin" || me.role === "operador";
   const det = detE ? ops.find((x) => x.e === detE) || null : null;
@@ -566,7 +687,7 @@ function Main({ A }) {
   // Atajos de teclado: N nueva · / buscar · 1-5 vistas.
   useEffect(() => {
     const f = (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || form || detE || imp || mail || askName) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || form || detE || imp || mail || askName || acct) return;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName)) return;
       if (e.key === "n" && cw) { e.preventDefault(); create(); }
       else if (e.key === "/") { e.preventDefault(); if (v === "panel" || v === "team") goV("tabla"); setTimeout(() => qref.current && qref.current.focus(), 50); }
@@ -613,14 +734,16 @@ function Main({ A }) {
   const m = det ? G.mawb(det.a) : null, tu = det ? G.trackUrl(det.a) : "", fm = form ? G.mawb(form.a) : null;
   const tabs = [["panel", "Panel"], ["agenda", "Agenda"], ["cal", "Calendario"], ["tabla", "Tabla"], ["team", "Equipo"]];
   const activePeople = people.filter((p) => p.active);
+  const nPending = me.role === "admin" ? people.filter((p) => !p.active).length : 0;
   const detEditing = det ? editingOf(det.e) : "", formEditing = form && form._ed ? editingOf(form.e) : "";
   return h("div", { className: "min-h-screen bg-polar font-sans text-ink antialiased" },
     h("header", { className: "no-print sticky top-0 z-40 border-b-[3px] border-racing bg-glacier-100" }, h("div", { className: "mx-auto flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5" },
       h(Brand),
-      h("nav", { "aria-label": "Vistas", className: "flex flex-wrap gap-1" }, tabs.map(([k, l]) => h("button", { key: k, "aria-current": v === k ? "page" : undefined, onClick: () => goV(k), className: cx("rounded-lg px-3 py-1.5 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink", v === k ? "bg-white font-semibold text-ink shadow-sm" : "text-ink/70 hover:bg-white/60") }, l))),
+      h("nav", { "aria-label": "Vistas", className: "flex flex-wrap gap-1" }, tabs.map(([k, l]) => h("button", { key: k, "aria-current": v === k ? "page" : undefined, onClick: () => goV(k), className: cx("rounded-lg px-3 py-1.5 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink", v === k ? "bg-white font-semibold text-ink shadow-sm" : "text-ink/70 hover:bg-white/60") }, l,
+        k === "team" && nPending > 0 && h("span", { className: "ml-1.5 inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-racing px-1 text-[11px] font-semibold text-white", title: "Cuentas esperando aprobación", "aria-label": `${nPending} pendientes` }, nPending)))),
       h("span", { className: "ml-auto flex items-center gap-3 text-sm" },
         others.length > 0 && h("span", { className: "flex items-center pl-2", "aria-label": `${others.length} compañeros conectados` }, others.slice(0, 5).map((p) => h("span", { key: p.id, className: "-ml-2" }, h(Avatar, { p, editing: p.editing }))), others.length > 5 && h("span", { className: "ml-1 text-xs text-ink/60" }, "+", others.length - 5)),
-        h("span", { className: "flex items-center gap-2" }, h(Avatar, { p: { name: me.full_name, email: me.email }, me: true }), h("span", { className: "hidden max-w-[10rem] truncate text-ink/80 sm:inline" }, me.full_name || me.email), h("span", { className: "rounded-md border border-glacier-500 bg-white/60 px-1.5 text-xs text-glacier-700" }, me.role)),
+        h("button", { onClick: openAcct, title: "Mi cuenta", className: "flex items-center gap-2 rounded-lg px-1 py-0.5 hover:bg-white/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink" }, h(Avatar, { p: { name: me.full_name, email: me.email }, me: true }), h("span", { className: "hidden max-w-[10rem] truncate text-ink/80 sm:inline" }, me.full_name || me.email), h("span", { className: "rounded-md border border-glacier-500 bg-white/60 px-1.5 text-xs text-glacier-700" }, me.role)),
         h("button", { onClick: () => api.signOut(), className: "rounded-lg border border-ink/20 bg-white px-3 py-1.5 hover:border-glacier-500" }, "Salir")))),
     h("main", { className: "mx-auto max-w-6xl px-4 pb-16 pt-5" },
       DEMO && h("p", { className: "no-print mb-4 rounded-xl border border-dashed border-glacier-500 bg-glacier-50 px-4 py-2.5 text-sm text-ink/75" }, h("b", null, "Demostración. "), "Datos ficticios que solo viven en esta pestaña. Para la agenda real, abre la dirección sin «?demo»."),
@@ -716,6 +839,19 @@ function Main({ A }) {
       h("div", { className: "mt-5 flex justify-end gap-2" }, h("button", { onClick: () => setImp(null), className: btnW }, "Cancelar"),
         imp.rows.length > 0 && h("button", { onClick: doImp, disabled: busy, className: btnR }, busy ? "Importando…" : `Importar ${imp.rows.length}`))),
     mail && h(Mail, { o: mail, close: () => setMail(null), flash }),
+    acct && h(Modal, { label: "Mi cuenta", close: () => setAcct(false) },
+      h("h3", { className: "text-lg font-semibold" }, "Mi cuenta"),
+      h("p", { className: "mt-0.5 font-mono text-xs text-ink/60" }, me.email, " · ", me.role),
+      h("form", { onSubmit: saveName, className: "mt-4 flex items-end gap-2" },
+        h("label", { className: "flex min-w-0 flex-1 flex-col gap-1 text-xs text-ink/65" }, "Nombre y apellido", h("input", { value: anm, onChange: (e) => setAnm(e.target.value), maxLength: 80, className: cx(inp, "w-full") })),
+        h("button", { className: btnW }, "Guardar")),
+      PWD && h("form", { onSubmit: savePw, className: "mt-5 border-t border-line pt-4" },
+        h("p", { className: "text-sm font-medium" }, "Cambiar contraseña"),
+        h("label", { className: "mt-2 flex flex-col gap-1 text-xs text-ink/65" }, "Nueva contraseña (mínimo 10, letras y números)", h("input", { type: "password", autoComplete: "new-password", value: np, onChange: (e) => setNp(e.target.value), className: cx(inp, "w-full") })),
+        h("label", { className: "mt-2 flex flex-col gap-1 text-xs text-ink/65" }, "Repítela", h("input", { type: "password", autoComplete: "new-password", value: np2, onChange: (e) => setNp2(e.target.value), className: cx(inp, "w-full") })),
+        h("div", { className: "mt-3 flex justify-end" }, h("button", { disabled: abusy, className: btnR }, abusy ? "Guardando…" : "Cambiar contraseña"))),
+      h(Msg, { m: amsg }),
+      h("div", { className: "mt-5 flex justify-end" }, h("button", { onClick: () => setAcct(false), className: btnW }, "Cerrar"))),
     askName && h(Modal, { label: "Tu nombre", close: () => setAskName(false) },
       h("h3", { className: "text-lg font-semibold" }, "¡Bienvenido a la agenda!"),
       h("p", { className: "mt-1 text-sm text-ink/65" }, "¿Cómo te llamas? Así tus compañeros sabrán quién hace cada cambio."),
@@ -733,8 +869,12 @@ function App() {
   const A = useAgenda();
   if (A.phase === "boot") return h("p", { className: "p-10 text-center text-sm text-ink/60" }, "Cargando la agenda…");
   if (A.phase === "setup") return h(Notice, { title: "Falta la configuración" }, h("p", { className: "mt-2 text-sm text-ink/70" }, "Esta copia de la agenda no tiene todavía la dirección y la clave pública de Supabase en ", h("code", null, "config.js"), ". Sigue la guía ", h("b", null, "docs/PUESTA_EN_MARCHA.md"), " del repositorio."), h("a", { href: "?demo", className: cx(btnW, "mt-5 inline-flex") }, "Ver la demostración"));
-  if (A.phase === "login") return h(Login, { api: A.api });
-  if (A.phase === "inactive") return h(Notice, { title: "Cuenta sin acceso" }, h("p", { className: "mt-2 text-sm text-ink/70" }, `La cuenta ${(A.me && A.me.email) || ""} está desactivada en la agenda. Pide a un administrador del departamento aéreo que la active.`), h("button", { onClick: () => A.api.signOut(), className: cx(btnW, "mt-5 w-full") }, "Salir"));
+  if (A.phase === "login") return h(PWD ? Login : CodeLogin, { api: A.api });
+  if (A.phase === "inactive") return h(Notice, { title: "Esperando aprobación" },
+    h("p", { className: "mt-2 text-sm text-ink/70" }, "Tu cuenta ", h("b", { className: "text-ink" }, (A.me && A.me.email) || ""), " está creada, pero todavía no tiene acceso a la agenda."),
+    h("p", { className: "mt-2 text-sm text-ink/70" }, "Un administrador del departamento aéreo tiene que aprobarla en «Equipo». Esta pantalla se abrirá sola cuando lo haga."),
+    h("button", { onClick: () => A.api.recheck(), className: cx(btnR, "mt-5 w-full py-2.5") }, "Comprobar ahora"),
+    h("button", { onClick: () => A.api.signOut(), className: cx(btnW, "mt-2 w-full") }, "Salir"));
   if (A.phase === "error") return h(Notice, { title: "No se ha podido abrir la agenda" }, h("p", { className: "mt-2 text-sm text-ink/70" }, A.err || "Error desconocido."), h("button", { onClick: () => location.reload(), className: cx(btnR, "mt-5 w-full py-2.5") }, "Reintentar"), h("button", { onClick: () => A.api.signOut().finally(() => location.reload()), className: cx(btnW, "mt-2 w-full") }, "Salir"));
   return h(Main, { A });
 }

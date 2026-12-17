@@ -10,7 +10,7 @@ const db = new PGlite();
 const users = {};
 
 const STUB = `
-create role anon nologin; create role authenticated nologin; create role supabase_auth_admin nologin;
+create role anon nologin; create role authenticated nologin; create role supabase_auth_admin nologin; create role service_role nologin;
 create schema auth;
 create table auth.users (id uuid primary key default gen_random_uuid(), email text, raw_user_meta_data jsonb default '{}'::jsonb, created_at timestamptz default now());
 create function auth.uid() returns uuid language sql stable as $$ select nullif(coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub', '')::uuid $$;
@@ -61,10 +61,26 @@ test('registro: solo dominio @gsmsa.es; el primero es admin, el resto operador',
   for (const bad of ['alguien@gmail.com', 'x@gsmsa.es.evil.com', 'x@evilgsmsa.es', 'x@sub.gsmsa.es', '@gsmsa.es', 'x gsmsa.es']) {
     await assert.rejects(signup(bad), /Solo pueden registrarse cuentas @gsmsa\.es/, bad);
   }
-  const p = (await db.query('select email, role, full_name from public.profiles order by created_at')).rows;
-  assert.deepEqual(p.map((x) => [x.email, x.role]), [['ana@gsmsa.es', 'admin'], ['luis@gsmsa.es', 'operador'], ['marta@gsmsa.es', 'operador']]);
+  const p = (await db.query('select email, role, full_name, active from public.profiles order by created_at')).rows;
+  assert.deepEqual(p.map((x) => [x.email, x.role, x.active]), [['ana@gsmsa.es', 'admin', true], ['luis@gsmsa.es', 'operador', false], ['marta@gsmsa.es', 'operador', false]]);
   assert.equal(p[0].full_name, 'Ana Prueba');
   users.luis.email = 'luis@gsmsa.es';
+});
+
+test('aprobación: las cuentas nuevas no ven nada hasta que un admin les da acceso', async () => {
+  assert.equal((await rpc(users.luis, 'me')).active, false);
+  assert.equal((await as(users.luis, 'select count(*)::int n from public.profiles')).rows[0].n, 0);
+  await assert.rejects(rpc(users.luis, 'save_op', { p_op: op({ e: 'BEA900001' }), p_rev: 0 }), /no tiene permiso/);
+  await assert.rejects(rpc(users.luis, 'admin_update_user', { p_id: users.luis.id, p_active: true }), /Solo un administrador/);
+  // El admin ve las solicitudes; la función Edge (service_role) cuenta las pendientes.
+  const pend = (await as(users.ana, 'select email from public.profiles where not active order by email')).rows.map((x) => x.email);
+  assert.deepEqual(pend, ['luis@gsmsa.es', 'marta@gsmsa.es']);
+  await assert.rejects(as(users.luis, 'select public.pending_signups()'), /permission denied/);
+  assert.equal((await as(users.ana, 'select public.pending_signups() n', [], { role: 'service_role' })).rows[0].n, 2);
+  for (const u of [users.luis, users.marta]) await rpc(users.ana, 'admin_update_user', { p_id: u.id, p_active: true });
+  assert.equal((await rpc(users.luis, 'me')).active, true);
+  const su = (await db.query("select after from public.audit_log where action = 'user.signup' and key = 'luis@gsmsa.es'")).rows[0].after;
+  assert.deepEqual(su, { role: 'operador', active: false });
 });
 
 test('hook «before user created»: rechaza otros dominios con mensaje claro', async () => {
@@ -182,7 +198,8 @@ test('ajustes: solo admin cambia el rol por defecto de los nuevos', async () => 
   await assert.rejects(rpc(users.luis, 'admin_set_default_role', { p_role: 'lector' }), /Solo un administrador/);
   await rpc(users.ana, 'admin_set_default_role', { p_role: 'lector' });
   const nuevo = await signup('nuevo@gsmsa.es');
-  assert.equal((await rpc(nuevo, 'me')).role, 'lector');
+  const mn = await rpc(nuevo, 'me');
+  assert.equal(mn.role, 'lector'); assert.equal(mn.active, false);
   await assert.rejects(rpc(users.ana, 'admin_set_default_role', { p_role: 'admin' }), /default_role_check/);
   await rpc(users.ana, 'admin_set_default_role', { p_role: 'operador' });
 });
