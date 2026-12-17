@@ -1,0 +1,10 @@
+node_modules/
+.scratch/
+tests/e2e/shots/
+_site/
+.DS_Store
+# Nunca subas datos reales al repositorio público:
+*.csv
+!tests/**/*.csv
+.env
+.env.*

@@ -1,0 +1,22 @@
+/* Fuentes alojadas en el propio sitio (Inter y Geist Mono, licencia SIL OFL): sin peticiones a Google. */
+@font-face{font-family:"Inter";font-style:normal;font-weight:400;font-display:swap;src:url("./fonts/inter-latin-400-normal.woff2") format("woff2")}
+@font-face{font-family:"Inter";font-style:normal;font-weight:500;font-display:swap;src:url("./fonts/inter-latin-500-normal.woff2") format("woff2")}
+@font-face{font-family:"Inter";font-style:normal;font-weight:600;font-display:swap;src:url("./fonts/inter-latin-600-normal.woff2") format("woff2")}
+@font-face{font-family:"Inter";font-style:normal;font-weight:700;font-display:swap;src:url("./fonts/inter-latin-700-normal.woff2") format("woff2")}
+@font-face{font-family:"Inter";font-style:normal;font-weight:900;font-display:swap;src:url("./fonts/inter-latin-900-normal.woff2") format("woff2")}
+@font-face{font-family:"Geist Mono";font-style:normal;font-weight:400;font-display:swap;src:url("./fonts/geist-mono-latin-400-normal.woff2") format("woff2")}
+@font-face{font-family:"Geist Mono";font-style:normal;font-weight:600;font-display:swap;src:url("./fonts/geist-mono-latin-600-normal.woff2") format("woff2")}
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+:root{color-scheme:light}
+body{margin:0;background:#F5F8FA}
+.print-only{display:none}
+@media print{
+  .no-print{display:none!important}
+  .print-only{display:block!important}
+  body,main{background:#fff!important}
+  main{max-width:none!important;padding:0!important}
+  .print-avoid{break-inside:avoid}
+  @page{margin:12mm}
+}
