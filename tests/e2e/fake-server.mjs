@@ -7,7 +7,8 @@ import { extname, join, normalize } from "node:path";
 import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 
-const ROOT = new URL("../../", import.meta.url).pathname;
+import { fileURLToPath } from "node:url";
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const PORT = Number(process.argv[2] || 8899);
 const db = new PGlite();
 const STUB = `
@@ -59,7 +60,7 @@ const pushPresence = () => {
 };
 await emitChanges();
 
-const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".txt": "text/plain" };
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".txt": "text/plain" };
 http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const p = url.pathname;
@@ -133,7 +134,7 @@ http.createServer(async (req, res) => {
       try {
         const r = await as(u, `select public.${fn}(${keys.map((k, i) => `${k} => $${i + 1}`).join(", ")}) as r`, keys.map((k) => args[k]));
         send(res, 200, r.rows[0].r ?? null);
-        if (fn !== "me") emitChanges();
+        if (fn !== "me" && fn !== "gsm_folders") emitChanges();
       } catch (e) { send(res, 400, pgErr(e)); }
       return;
     }
@@ -169,4 +170,4 @@ http.createServer(async (req, res) => {
     if (!f.startsWith(ROOT) || !existsSync(f) || statSync(f).isDirectory()) return send(res, 404, {});
     res.writeHead(200, { "Content-Type": MIME[extname(f)] || "application/octet-stream" }); res.end(readFileSync(f));
   } catch (e) { console.error(e); send(res, 500, { message: String(e) }); }
-}).listen(PORT, () => console.log("fake supabase on", PORT));
+}).listen(PORT, "localhost", () => console.log("fake supabase on", PORT));

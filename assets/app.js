@@ -10,7 +10,7 @@ const DOMAIN = String(CFG.allowedDomain || "gsmsa.es").toLowerCase();
 const DEMO = /(?:^|[?&])demo(?:[=&]|$)/.test(location.search.slice(1));
 const cx = (...a) => a.filter(Boolean).join(" ");
 let TODAY = G.today();
-const sit = (o) => G.sit(o, TODAY);
+const sit = (o) => o.sp && o.st !== "Cancelado" ? SP.stages[o.sp.stage] : G.sit(o, TODAY);
 const fmtD = (s, o) => new Intl.DateTimeFormat("es-ES", o).format(new Date(`${s}T12:00:00`));
 const fmtDT = (s) => { try { return new Intl.DateTimeFormat("es-ES", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(s)); } catch (e) { return String(s || ""); } };
 const fmtAgo = (s) => {
@@ -68,6 +68,7 @@ function makeSupabase() {
   };
   return {
     kind: "supabase",
+    folders: async (after) => ok(await sb.rpc("gsm_folders", { p_after: after })),
     signInPassword: async (email, password) => ok(await sb.auth.signInWithPassword({ email, password })),
     register: (email, password, name) => fn("registro", { email, password, name }),
     resetPassword: (id) => fn("restablecer", { user_id: id }, true),
@@ -139,6 +140,7 @@ function makeDemo() {
   const later = (f) => setTimeout(f, 30);
   return {
     kind: "demo",
+    folders: async () => SP.demo(G.today()),
     getSession: async () => (signed ? { user: { email: me.email } } : null),
     onAuth: (cb) => { authCb = cb; return () => (authCb = null); },
     sendCode: async () => {}, verifyCode: async () => { signed = true; later(() => authCb && authCb("SIGNED_IN", {})); },
@@ -263,6 +265,7 @@ function useAgenda() {
     return () => { document.removeEventListener("visibilitychange", onVis); window.removeEventListener("online", re); if (t) clearInterval(t); };
   }, [phase, rt]);
   const api = {
+    folders: (after) => B.current.folders(after),
     save: async (op, rev) => { const it = await B.current.save(op, rev); upOp(it); recentRef.current(); return it; },
     del: async (op) => { await B.current.del(op); rmOp(op.e); recentRef.current(); },
     bulk: async (items) => { const r = await B.current.bulk(items); await loadAll(); return r; },
@@ -288,6 +291,8 @@ const btnW = cx(fbtn, "border-line bg-white text-ink hover:border-glacier-500");
 const btnR = "rounded-lg bg-racing px-3.5 py-1.5 text-sm font-medium text-white transition-colors duration-150 hover:bg-racing-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:opacity-50";
 const Seg = ({ v, set, items }) => items.map(([k, l]) => h("button", { key: k, type: "button", "aria-pressed": v === k, onClick: () => set(k), className: cx(fbtn, v === k ? "border-racing bg-racing/10 font-medium text-racing" : "border-line bg-white text-ink/70 hover:border-glacier-500") }, l));
 const SitTag = ({ o }) => {
+  if (o.sp && o.st !== "Cancelado") return h("span", { className:"stage-tag " + o.sp.stage },
+    h(Icon, { kind:o.sp.stage, size:15 }), sit(o));
   const s = o.st === "Cancelado" ? "Cancelado" : sit(o);
   return h(Frag, null,
     h("span", { className: cx("whitespace-nowrap rounded-full px-2 py-0.5 text-[11px]", s.includes("hoy") ? "border border-racing font-semibold text-racing" : s === "Cancelado" ? "bg-polar text-ink/40 line-through" : s === "En vuelo" ? "bg-glacier-700 text-white" : "bg-glacier-50 text-ink/60") }, s),
@@ -318,7 +323,7 @@ const Modal = ({ label, close, wide, children }) => {
   return h("div", { className: "no-print fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-3 sm:items-center", onMouseDown: (e) => e.target === e.currentTarget && close() },
     h("div", { ref, role: "dialog", "aria-modal": "true", "aria-label": label, className: cx("max-h-[92vh] w-full overflow-y-auto rounded-2xl border border-line bg-white p-5", wide ? "max-w-2xl" : "max-w-lg") }, children));
 };
-const Brand = ({ size }) => h("b", { className: cx("font-black tracking-[0.06em] text-ink", size || "text-xl") }, "GSM", h("span", { className: "text-racing" }, "."));
+const Brand = ({ size }) => h("img", { className: size ? "gsm-brand large" : "gsm-brand", src:"assets/gsm.png", alt:"GSM" });
 
 /* =====================================================================
    Acceso: código por correo @gsmsa.es
@@ -327,7 +332,7 @@ function Shell({ children }) {
   return h("div", { className: "grid min-h-screen bg-polar font-sans text-ink antialiased md:grid-cols-2" },
     h("div", { className: "relative hidden flex-col justify-between overflow-hidden bg-glacier-100 p-10 md:flex" },
       h(Brand, { size: "text-2xl" }),
-      h("div", null, h("h2", { className: "max-w-md text-4xl font-semibold leading-[1.02] tracking-[-0.035em]" }, "Cada salida y cada llegada, con su expediente."),
+      h("div", null, h("h2", { className: "max-w-md text-4xl font-semibold leading-[1.02] tracking-[-0.035em]" }, "De la recogida a la entrega."),
         h("ul", { className: "mt-6 space-y-2 text-sm text-ink/75" }, ["Panel, agenda, calendario y tabla", "Compartida en directo con el departamento aéreo", `Solo cuentas @${DOMAIN}`].map((x) => h("li", { key: x, className: "flex items-center gap-2" }, h("span", { className: "h-1.5 w-1.5 rounded-full bg-racing" }), x)))),
       h("p", { className: "text-xs text-ink/55" }, "Gestión de Servicios Marítimos, Aéreos y Terrestres, S.A.")),
     h("div", { className: "flex items-center justify-center p-5" }, h("div", { className: "w-full max-w-sm rounded-2xl border border-line bg-white p-7" }, h("span", { className: "md:hidden" }, h(Brand)), children)));
@@ -435,26 +440,137 @@ const Notice = ({ title, children }) => h(Shell, null, h("h1", { className: "mt-
 /* =====================================================================
    Vistas
    ===================================================================== */
+const SP = window.GSMFolders;
+const icons = {
+  PICK: "M2 6h12v11H8m-4 0H2V6m12 4h4l4 4v3h-2m-4 0h-2M8 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0m12 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
+  FOH: "M2 3h3l3 15h13M10 19a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M21 19a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M10 6h10v9H10zM15 6v4",
+  S: "M2 21h20M3 11l4 1 4-2-5-6 3-1 7 5 4-2q3-1 2 2l-15 8-4-1z",
+  L: "M2 21h20M3 4l3 1 2 4 4 1 1-7 3 1 1 8 4 1q3 2 0 3L4 12z",
+  transit: "M3 10h6l6-8h2l-3 8h6q4 2 0 4h-6l3 8h-2l-6-8H3l-2 2V8z",
+  issue: "M12 3 2 21h20L12 3zm0 6v5m0 3v.2",
+  customs: "M2 8l10-5 10 5H2zm3 3v7m5-7v7m4-7v7m5-7v7M2 21h20",
+  delivered: "M3 12l6 6L21 6",
+  tracking: "M3 11a8 8 0 1 0 16 0 8 8 0 1 0-16 0m14 6 5 5m-11-15v5l3 2",
+  invoice: "M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6m-6 4h6",
+  folder: "M2 6q0-2 2-2h6l2 3h8q2 0 2 2v10H2z"
+};
+const iconKey = { pickupToday:"PICK", pickup:"PICK", delivery:"PICK", DELIVERY:"PICK", courier:"PICK",
+  fsu:"FOH", terminal:"FOH", RCS:"FOH", RCF:"FOH", DEP:"S", ARR:"L", arrived:"L", noa:"L",
+  DLV:"delivered", pod:"invoice", draft:"invoice", review:"issue" };
+function Icon({ kind, size = 17 }) {
+  return h("svg", { viewBox:"0 0 24 24", width:size, height:size, fill:"none", stroke:"currentColor",
+    strokeWidth:1.75, strokeLinecap:"round", strokeLinejoin:"round", "aria-hidden":true, className:"gsm-icon" },
+    h("path", { d:icons[iconKey[kind] || kind] || icons.folder }));
+}
+const eventIcon = x => x.k === "NOW" ? x.o.sp.stage : x.k;
+const eventGroup = { PICK:"PICK", DELIVERY:"PICK", FOH:"FOH", RCS:"FOH", RCF:"FOH", S:"S", DEP:"S", L:"L", ARR:"L" };
+function useFolders(api, userId) {
+  const [feed, setFeed] = useState(null);
+  const [status, setStatus] = useState("loading");
+  useEffect(() => {
+    let previous = null, stopped = false, busy = false;
+    async function read() {
+      if (busy || document.hidden) return;
+      busy = true;
+      try {
+        const data = await api.folders(previous);
+        if (stopped) return;
+        if (data) { setFeed(data); previous = data.seen; }
+        setStatus(previous ? Date.now() - Date.parse(previous) > 5 * 60000 ? "late" : "ok" : "empty");
+      } catch {
+        if (!stopped) setStatus("error");
+      } finally { busy = false; }
+    }
+    read();
+    const timer = setInterval(read, 30000);
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("online", read);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("online", read);
+    };
+  }, [userId]);
+  return { feed, status };
+}
+function FolderSignal({ feed, status }) {
+  const source = feed?.mode === "onedrive" ? "SharePoint vía OneDrive" : feed?.mode === "demo" ? "Simulación" : "SharePoint";
+  const state = { loading:"Consultando carpetas…", empty:"Pendiente de la primera lectura",
+    late:"Lectura desactualizada", error:"Sin conexión con las carpetas" }[status];
+  return h("span", { className:"feed-signal " + status, role:"status" }, source, " · ",
+    state && state + (feed ? " · " : ""), feed && "Última lectura " + fmtDT(feed.seen));
+}
+function Operations({ ops, open, onDay, inspect }) {
+  const cases = ops.filter(o => o.sp && o.st !== "Cancelado");
+  const [choice, change] = useState("");
+  if (!cases.length) return null;
+  const counts = {};
+  cases.forEach(o => { counts[o.sp.stage] = (counts[o.sp.stage] || 0) + 1; });
+  const active = counts[choice] ? choice : "";
+  const today = cases.flatMap(o => SP.timeline(o, TODAY, false)).filter(e => e.d === TODAY);
+  const moving = new Set(today.map(x => x.o.e));
+  const visible = cases.filter(o => !active || o.sp.stage === active).sort((a,b) => {
+    const rank = o => ["issue","review"].includes(o.sp.stage) ? 0 : moving.has(o.e) ? 1 : 2;
+    return rank(a)-rank(b) || a.e.localeCompare(b.e);
+  });
+  const pick = (k, label, count) => h("button", { key:k, "aria-pressed":active === k, onClick:() => change(k) },
+    k && h(Icon, {kind:k}), label, h("b", null, count));
+  return h("section", { className:"ops-board" },
+    h("div", { className:"ops-head" },
+      h("div",null, h("p", null, cap(fmtD(TODAY, { weekday:"long", day:"numeric", month:"long" }))),
+        h("h2", null,"Expedientes en curso")),
+      h("button", { className:"ops-jump", onClick:() => onDay(TODAY) }, today.length, " movimientos hoy ↗")),
+    h("div",{ className:"stage-list" }, pick("", "Todos", cases.length),
+      Object.keys(counts).sort((a,b) => counts[b]-counts[a]).map(k => pick(k, SP.stages[k], counts[k]))),
+    h("div", { className:"ops-list" }, visible.map(o => {
+      const events = SP.timeline(o, TODAY, false).filter(x => x.k !== "MOVE");
+      const confirmed = events.filter(x => x.d === TODAY && x.source === "fsu").at(-1);
+      const next = confirmed || events.find(x => x.d >= TODAY) || events.at(-1);
+      return h("button", { key:o.e, onClick:() => open(o) },
+        h("strong",null,o.e), h("span",null,G.TP[o.t]," · ", o.o || "—", " → ", o.d || "—"),
+        h(SitTag,{o}), h("span",{ className:"next-event" },next ?
+          [G.dmy(next.d).slice(0,5),next.t,next.label].filter(Boolean).join(" · ") : "Sin fecha confirmada"), h("span",null,"↗"));
+    })),
+    h("button", { className:"ops-all", onClick:() => inspect(active) }, "Ver en la tabla · ", visible.length, " →"));
+}
+function FolderInfo({ o }) {
+  const events = SP.timeline(o, TODAY, false);
+  return h("section", { className:"folder-info" },
+    h("h4",null,"SharePoint · ", o.sp.rows.length > 1 ? "Revisar ubicaciones" : "Carpeta actual"),
+    o.sp.rows.map((r,i) => h("p",{key:i}, G.TP[r.t], " / ",r.folder || "Raíz", r.o && " · "+r.o+" → "+r.d,
+      o.sp.rows.length > 1 && r.events.filter(x => ["S","L"].includes(x.k)).map(x => " · " + SP.labels[x.k] + " " + G.dmy(x.d)).join(""),
+      r.warnings ? " · Revisar documentos" : "")),
+    events.length > 0 && h("ol",null,events.map(x => h("li",{key:x.id},
+      h(Icon,{kind:x.k}),h("time",null,G.dmy(x.d)," ",x.t), h("strong",null,x.label, x.airport && " · "+x.airport),
+      h("small",null,{fsu:"FSU "+x.k,folder:"Carpeta",order:"Albarán",manual:"Agenda",sync:"SharePoint"}[x.source])))),
+    !events.length && h("p",null,"Pendiente de fechas operativas."),
+    o.sp.moves.length > 0 && h("small", null, "Ubicación observada el ",fmtDT(o.sp.moves[0].at)));
+}
+
 const hit = (o, F, meId) => {
   const q = G.deacc(F.q).toLowerCase().trim();
-  const hay = G.deacc([o.e, o.cl, o.a, (o.a || "").replace("-", ""), o.c, o.o, o.d, o.n, o.vu, G.city(o.d), G.city(o.o)].join(" ")).toLowerCase();
+  const hay = G.deacc([o.e, o.cl, o.a, (o.a || "").replace("-", ""), o.c, o.o, o.d, o.n, o.vu, sit(o), ...(o.sp?.rows || []).map(r => r.folder), G.city(o.d), G.city(o.o)].join(" ")).toLowerCase();
   const s = o.st === "Cancelado" ? "Cancelado" : sit(o);
-  return (!q || q.split(/\s+/).every((w) => hay.includes(w))) && (!F.t || o.t === F.t) && (!F.c || o.c === F.c) && (!F.d || o.d === F.d) && (!F.sit || s === F.sit)
+  return (!q || q.split(/\s+/).every((w) => hay.includes(w))) && (!F.t || o.t === F.t) && (!F.c || o.c === F.c) && (!F.d || o.d === F.d) && (!F.sit || s === F.sit) && (!F.folders || !!o.sp)
     && (!F.resp || (F.resp === "mine" ? o.resp === meId : F.resp === "none" ? !o.resp : o.resp === F.resp))
     && (F.canc || F.sit === "Cancelado" || o.st !== "Cancelado");
 };
-const evsIn = (ops, F, meId, a, b) => ops.filter((o) => hit(o, F, meId)).flatMap((o) => [["S", o.s, o.hs], ["L", o.lp ? "" : o.l, o.hl]].filter(([k, d]) => d && (!F.ev || F.ev === k) && d >= a && d <= b).map(([k, d, t]) => ({ o, k, d, t })))
-  .sort((x, y) => x.d.localeCompare(y.d) || (x.t || "99").localeCompare(y.t || "99") || (x.k === y.k ? x.o.e.localeCompare(y.o.e) : x.k === "S" ? -1 : 1));
+const evsIn = (ops, F, meId, a, b) => ops.filter(o => hit(o, F, meId))
+  .flatMap(o => SP.timeline(o, TODAY))
+  .filter(x => x.d >= a && x.d <= b && (!F.ev || (eventGroup[x.k] || x.k) === F.ev))
+  .sort((x,y) => x.d.localeCompare(y.d) || Number(x.k === "NOW") - Number(y.k === "NOW")
+    || (x.t || "99").localeCompare(y.t || "99") || x.o.e.localeCompare(y.o.e));
 
 function Panel({ ops, open, go, recent, nameOf, meId }) {
   const live = ops.filter((o) => o.st !== "Cancelado"), n = (f) => live.filter(f).length, w7 = G.addD(TODAY, 7);
-  const KP = [["Salen hoy", n((o) => o.s === TODAY), 1], ["Llegan hoy", n((o) => !o.lp && o.l === TODAY), 1], ["En vuelo", n((o) => sit(o) === "En vuelo")], ["Próx. 7 días", n((o) => (o.s > TODAY && o.s <= w7) || (!o.lp && o.l > TODAY && o.l <= w7))], ["Programadas", n((o) => o.s > TODAY)], ["Realizadas", n((o) => !o.lp && o.l < TODAY)]];
+  const KP = [["Salidas previstas hoy", n((o) => o.s === TODAY), 1], ["Llegadas previstas hoy", n((o) => !o.lp && o.l === TODAY), 1], ["En tránsito", n((o) => ["En vuelo","En tránsito"].includes(sit(o)))], ["Próx. 7 días", n((o) => (o.s > TODAY && o.s <= w7) || (!o.lp && o.l > TODAY && o.l <= w7))], ["Programadas", n((o) => o.s > TODAY)], ["Llegadas pasadas", n((o) => o.l && !o.lp && o.l < TODAY)]];
   const days = Array.from({ length: 14 }, (_, i) => G.addD(TODAY, i)), cnt = (d) => ({ S: live.filter((o) => o.s === d).length, L: live.filter((o) => !o.lp && o.l === d).length });
   const mx = Math.max(1, ...days.map((d) => { const c = cnt(d); return c.S + c.L; }));
   const top = (k) => Object.entries(live.reduce((a, o) => (o[k] && (a[o[k]] = (a[o[k]] || 0) + 1), a), {})).sort((a, b) => b[1] - a[1]).slice(0, 6);
   const hoy = live.flatMap((o) => [["S", o.s, o.hs], ["L", o.lp ? "" : o.l, o.hl]].filter((x) => x[1] === TODAY).map(([k, , t]) => ({ o, k, t }))).sort((a, b) => (a.t || "99").localeCompare(b.t || "99"));
   const mine = live.filter((o) => o.resp === meId && o.st === "Activo" && (o.lp || o.l >= TODAY)).sort((a, b) => a.s.localeCompare(b.s));
-  const rev = live.filter((o) => o.st === "Activo").map((o) => {
+  const rev = live.filter((o) => o.st === "Activo" && !o.folderOnly).map((o) => {
     const m = G.mawb(o.a), why = [];
     if (o.lp) why.push("llegada sin confirmar");
     if (m.empty) why.push("sin AWB"); else if (m.bad || !m.ok) why.push("AWB con dígito de control incorrecto");
@@ -476,7 +592,7 @@ function Panel({ ops, open, go, recent, nameOf, meId }) {
         h("p", { className: "mt-3 flex gap-4 text-xs text-ink/60" }, h("span", null, h("i", { className: "mr-1 inline-block h-2 w-2 rounded-sm bg-glacier-500" }), "Salidas"), h("span", null, h("i", { className: "mr-1 inline-block h-2 w-2 rounded-sm bg-glacier-100" }), "Llegadas"))),
       h(Pnl, { t: "Hoy", d: cap(fmtD(TODAY, { weekday: "long", day: "numeric", month: "long" })) },
         hoy.length ? h("ul", { className: "space-y-1.5" }, hoy.map(({ o, k, t }) => row(o, [
-          h("span", { key: 1, className: cx("text-xs font-semibold", k === "S" ? "text-glacier-700" : "text-ink/50") }, k === "S" ? "↗" : "↘"),
+          h("span", { key: 1, className: cx("text-xs font-semibold", k === "S" ? "text-glacier-700" : "text-ink/50") }, h(Icon, {kind:k})),
           h("b", { key: 2, className: "font-mono text-xs" }, o.e),
           t && h("span", { key: 3, className: "font-mono text-xs text-ink/60" }, t),
           h("span", { key: 4, className: "ml-auto whitespace-nowrap text-xs text-ink/60" }, o.o, " → ", o.d)], k))) : h("p", { className: "text-sm text-ink/50" }, "Sin movimientos hoy.")),
@@ -498,7 +614,7 @@ function Row({ e, open, cw, edit, del, nameOf, editing }) {
   const { o, k, t } = e, [arm, setArm] = useState(false);
   return h("li", { className: cx("flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-line border-l-4 bg-white px-3 py-2.5 transition-colors duration-150 hover:bg-glacier-50", k === "S" ? "border-l-glacier-500" : "border-l-glacier-100") },
     h("button", { onClick: () => open(o), className: "flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink" },
-      h("span", { className: cx("w-20 text-xs font-semibold", k === "S" ? "text-glacier-700" : "text-ink/50") }, k === "S" ? "↗ Salida" : "↘ Llegada"),
+      h("span", { className:"event-title" }, h(Icon,{kind:eventIcon(e)}), e.k === "NOW" ? "Estado actual" : e.label),
       h("span", { className: "w-11 font-mono text-xs text-ink/70" }, t || "—"),
       h("b", { className: "font-mono text-sm text-ink" }, o.e),
       h("span", { className: "text-sm font-semibold text-ink" }, o.o || "—", " → ", o.d || "—"),
@@ -508,7 +624,7 @@ function Row({ e, open, cw, edit, del, nameOf, editing }) {
       o.resp && h("span", { className: "hidden text-xs text-glacier-700 sm:inline" }, "· ", nameOf(o.resp)),
       editing && h("span", { className: "text-xs font-medium text-racing" }, "✎ ", editing),
       h("span", { className: "ml-auto" }, h(SitTag, { o }))),
-    cw && h("span", { className: "no-print flex gap-1" },
+    cw && !o.folderOnly && h("span", { className: "no-print flex gap-1" },
       h("button", { "aria-label": `Editar ${o.e}`, onClick: () => edit(o), className: "rounded-md px-1.5 text-ink/50 hover:bg-glacier-100 hover:text-ink" }, "✎"),
       h("button", { "aria-label": arm ? `Confirmar eliminar ${o.e}` : `Eliminar ${o.e}`, onClick: () => (arm ? (del(o), setArm(false)) : setArm(true)), onBlur: () => setArm(false), className: cx("rounded-md px-1.5", arm ? "bg-racing text-xs text-white" : "text-ink/50 hover:bg-racing/10 hover:text-racing") }, arm ? "¿Eliminar?" : "✕")));
 }
@@ -517,7 +633,7 @@ function Agenda({ E, ...p }) {
   if (!days.length) return h(Empty, null, "No hay movimientos con estos filtros. Prueba otro rango o limpia los filtros.");
   return days.map((d) => h("div", { key: d, className: "print-avoid" },
     h("h4", { className: "mb-2 mt-5 flex items-center gap-2 text-sm font-semibold text-ink" }, cap(fmtD(d, { weekday: "long", day: "numeric", month: "long" })), (d === TODAY || d === G.addD(TODAY, 1)) && h("span", { className: cx("rounded-full px-2 py-0.5 text-[10px] font-bold", d === TODAY ? "bg-racing text-white" : "bg-glacier-100 text-ink") }, d === TODAY ? "HOY" : "Mañana")),
-    h("ul", { className: "space-y-1.5" }, E.filter((x) => x.d === d).map((e) => h(Row, { key: e.o.e + e.k, e, editing: p.editingOf(e.o.e), ...p })))));
+    h("ul", { className: "space-y-1.5" }, E.filter((x) => x.d === d).map((e) => h(Row, { key: e.id, e, editing: p.editingOf(e.o.e), ...p })))));
 }
 function Cal({ E, st, cur, move, open, day }) {
   const by = {};
@@ -525,12 +641,16 @@ function Cal({ E, st, cur, move, open, day }) {
   return h("div", null,
     h("div", { className: "mb-3 flex items-center gap-2" }, h("h3", { className: "text-lg font-semibold text-ink" }, cap(fmtD(cur, { month: "long", year: "numeric" }))),
       h("span", { className: "no-print ml-auto flex gap-1" }, h("button", { className: btnW, onClick: () => move(-1), "aria-label": "Mes anterior" }, "◀"), h("button", { className: btnW, onClick: () => move(0) }, "Hoy"), h("button", { className: btnW, onClick: () => move(1), "aria-label": "Mes siguiente" }, "▶"))),
+    h("div", { className:"cal-legend" }, [["PICK","Recogida"],["FOH","Terminal y FSU"],["S","Salida"],["L","Llegada"],["tracking","Seguimiento"],["issue","Revisar"]].map(([kind,label]) => h("span", {key:kind}, h(Icon,{kind}),label))),
     h("div", { className: "grid grid-cols-7 gap-1" }, ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map((x) => h("div", { key: x, className: "text-center text-[11px] uppercase text-ink/50" }, x)),
       Array.from({ length: 42 }, (_, i) => {
         const d = G.addD(st, i), L = by[d] || [];
         return h("div", { key: d, className: cx("flex min-h-[64px] min-w-0 flex-col gap-0.5 rounded-lg border bg-white p-1 sm:min-h-[96px]", d === TODAY ? "border-2 border-racing" : "border-line", d.slice(0, 7) !== cur.slice(0, 7) && "opacity-45") },
           h("button", { onClick: () => day(d), className: cx("text-left text-xs", d === TODAY ? "font-bold text-racing" : "text-ink/55") }, +d.slice(8)),
-          L.slice(0, 3).map((e) => h("button", { key: e.o.e + e.k, onClick: () => open(e.o), title: `${e.t ? e.t + " · " : ""}${e.o.o} → ${e.o.d} · ${e.o.cl || ""}`, className: cx("truncate rounded px-1 text-left font-mono text-[10px] sm:text-[11px]", e.k === "S" ? "bg-glacier-500 text-white" : "bg-glacier-100 text-ink") }, e.k === "S" ? "↗" : "↘", " ", e.o.e)),
+          L.slice(0, 3).map(e => h("button", { key:e.id, onClick:() => open(e.o),
+            title:[e.o.e, e.label, e.t, e.o.o, e.o.d, e.o.cl].filter(Boolean).join(" · "),
+            "aria-label":[e.o.e, e.label, e.t].filter(Boolean).join(" · "), className:"cal-event " + eventIcon(e) },
+            h(Icon,{ kind:eventIcon(e), size:14 }), h("span",null,e.o.e))),
           L.length > 3 && h("button", { onClick: () => day(d), className: "text-left text-[11px] text-glacier-700" }, "+", L.length - 3, " más"));
       })));
 }
@@ -651,7 +771,9 @@ const hashView = () => VIEWS[location.hash.slice(1)] || "panel";
 const F0 = { q: "", t: "", c: "", d: "", ev: "", sit: "", resp: "", r: "7", canc: false };
 
 function Main({ A }) {
-  const { me, ops, people, recent, rt, online, sync, api } = A;
+  const { me, ops: manual, people, recent, rt, online, sync, api } = A;
+  const { feed, status } = useFolders(api, me.id);
+  const ops = SP.combine(manual, feed, TODAY);
   const [v, setV] = useState(hashView()), [F, setF] = useState(F0), [, setTick] = useState(0);
   const [a0, setA0] = useState(TODAY), [cur, setCur] = useState(TODAY), [form, setForm] = useState(null), [fmsg, setFmsg] = useState(null), [detE, setDetE] = useState(null), [arm, setArm] = useState(0);
   const [msg, setMsg] = useState(""), [imp, setImp] = useState(null), [busy, setBusy] = useState(false), [mail, setMail] = useState(null), [askName, setAskName] = useState(!me.full_name), [nm, setNm] = useState("");
@@ -674,14 +796,14 @@ function Main({ A }) {
   const others = Object.entries(online).map(([id, metas]) => ({ id, ...(metas[metas.length - 1] || {}) })).filter((p) => p.id !== me.id);
   const editingOf = (e) => { const p = others.find((x) => x.editing === e); return p ? (p.name || p.email || "").split(" ")[0] : ""; };
   useEffect(() => { const f = () => setV(hashView()); window.addEventListener("hashchange", f); return () => window.removeEventListener("hashchange", f); }, []);
-  useEffect(() => { const t = setInterval(() => { const n = G.today(); if (n !== TODAY) { TODAY = n; setTick((x) => x + 1); } }, 60000); return () => clearInterval(t); }, []);
+  useEffect(() => { const t = setInterval(() => { const n = G.today(); if (n !== TODAY) { TODAY = n; setA0(d => d === G.addD(n, -1) ? n : d); setCur(d => d === G.addD(n, -1) ? n : d); setTick((x) => x + 1); } }, 60000); return () => clearInterval(t); }, []);
   useEffect(() => { api.track({ view: v, editing: form && form._ed ? form.e : null, name: me.full_name || me.email }); }, [v, form && form._ed ? form.e : null, me.full_name]);
   const goV = (k) => { setV(k); try { history.replaceState(null, "", "#" + HASH[k]); } catch (e) { location.hash = HASH[k]; } };
   const set = (k) => (x) => setF((s) => ({ ...s, [k]: x }));
   const flash = (m) => { setMsg(m); clearTimeout(mt.current); mt.current = setTimeout(() => setMsg(""), 3800); };
   const uniq = (k) => [...new Set(ops.map((o) => o[k]).filter(Boolean))].sort();
   const open = (o) => { setArm(0); setDetE(o.e); };
-  const edit = (o) => { setFmsg(null); setForm({ ...G.EMPTY, ...o, _ed: 1, _ok: 0 }); };
+  const edit = (o) => { setFmsg(null); setForm({ ...G.EMPTY, ...o, _ed: o.folderOnly ? 0 : 1, _ok: 0 }); };
   const create = () => { setFmsg(null); setForm({ ...G.EMPTY, resp: me.id, _ed: 0, _ok: 0 }); };
   const chg = (k, x) => { setFmsg(null); setForm((f) => ({ ...f, [k]: x, _ok: 0 })); };
   // Atajos de teclado: N nueva · / buscar · 1-5 vistas.
@@ -696,7 +818,7 @@ function Main({ A }) {
     window.addEventListener("keydown", f); return () => window.removeEventListener("keydown", f);
   });
   const save = async () => {
-    const isNew = !form._ed, { o, errs, warns } = G.check(form, ops, isNew);
+    const isNew = !form._ed, { o, errs, warns } = G.check(form, manual, isNew);
     if (errs.length) return setFmsg({ t: "err", m: errs });
     if (warns.length && !form._ok) { setForm({ ...form, _ok: 1 }); return setFmsg({ t: "warn", m: [...warns, "Si es correcto, pulsa «Guardar igualmente»."] }); }
     setBusy(true);
@@ -714,9 +836,9 @@ function Main({ A }) {
   };
   const rm = async (o) => { try { await api.del(o); flash(`Eliminado ${o.e}`); if (detE === o.e) setDetE(null); } catch (er) { flash(er.conflict ? "Otro compañero ha cambiado o eliminado este expediente. Revisa los datos actuales." : errText(er)); } };
   const pick = async (file) => {
-    const res = G.parseCsv(await file.text(), ops, people);
+    const res = G.parseCsv(await file.text(), manual, people);
     if (!res.rows.length && !res.errs.length) return flash("No hay filas válidas en el CSV");
-    setImp({ ...res, name: file.name, nNew: res.rows.filter((o) => !ops.some((x) => x.e === o.e)).length });
+    setImp({ ...res, name: file.name, nNew: res.rows.filter((o) => !manual.some((x) => x.e === o.e)).length });
   };
   const doImp = async () => {
     setBusy(true);
@@ -730,7 +852,7 @@ function Main({ A }) {
   const step = (n) => setA0(G.addD(a0, n * (F.r === "1" ? 1 : F.r === "30" ? 30 : 7)));
   const filt = v !== "panel" && v !== "team";
   const hhmmss = (d) => (d ? d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) : "");
-  const rtTxt = rt === "live" ? `● En directo${DEMO ? " · demostración" : ""}` : rt === "connecting" ? "○ Conectando…" : `● Sin tiempo real · actualizado ${hhmmss(sync)}`;
+  const rtTxt = rt === "live" ? `● Equipo en directo${DEMO ? " · demostración" : ""}` : rt === "connecting" ? "○ Conectando…" : `● Sin tiempo real · actualizado ${hhmmss(sync)}`;
   const m = det ? G.mawb(det.a) : null, tu = det ? G.trackUrl(det.a) : "", fm = form ? G.mawb(form.a) : null;
   const tabs = [["panel", "Panel"], ["agenda", "Agenda"], ["cal", "Calendario"], ["tabla", "Tabla"], ["team", "Equipo"]];
   const activePeople = people.filter((p) => p.active);
@@ -755,23 +877,26 @@ function Main({ A }) {
           cw && h("button", { onClick: create, className: cx("no-print", btnR), title: "Atajo: N" }, "+ Operación"),
           cw && h("button", { onClick: () => fi.current.click(), title: "Columnas: expediente; tipo; cia; awb; origen; destino; salida; hora_salida; llegada; hora_llegada; pendiente; vuelos; bultos; kg; estado; cliente; responsable; notas", className: cx("no-print", btnW) }, "Importar CSV"),
           cw && h("input", { ref: fi, type: "file", accept: ".csv,text/csv,text/plain", hidden: true, onChange: (e) => { const x = e.target.files[0]; e.target.value = ""; if (x) pick(x); } }),
-          h("button", { onClick: () => { download(`agenda_aerea_gsm_${TODAY}.csv`, G.toCsv(ops, people), "text/csv;charset=utf-8"); flash(`Exportados ${ops.length} expedientes`); }, className: cx("no-print", btnW) }, "Exportar CSV"),
-          h("button", { onClick: () => { download(`agenda_aerea_gsm.ics`, G.buildIcs(filtered), "text/calendar;charset=utf-8"); flash(`Calendario con ${filtered.filter((o) => o.st !== "Cancelado").length} expedientes para Outlook`); }, className: cx("no-print", btnW), title: "Descarga un .ics con los expedientes filtrados para abrirlo en Outlook o Google Calendar" }, "Outlook (.ics)"),
+          h("button", { onClick: () => { download(`agenda_aerea_gsm_${TODAY}.csv`, G.toCsv(manual, people), "text/csv;charset=utf-8"); flash(`Exportadas ${manual.length} fichas manuales`); }, className: cx("no-print", btnW) }, "Exportar CSV", feed && " de fichas"),
+          h("button", { onClick: () => { download(`agenda_aerea_gsm.ics`, G.buildIcs(filtered, new Date(), SP.timeline), "text/calendar;charset=utf-8"); flash("Calendario descargado con los hitos fechados"); }, className: cx("no-print", btnW), title: "Descarga un .ics con los expedientes filtrados para abrirlo en Outlook o Google Calendar" }, "Outlook (.ics)"),
           (v === "agenda" || v === "tabla") && h("button", { onClick: () => window.print(), className: cx("no-print", btnW) }, "Imprimir"))),
+      v !== "team" && h(FolderSignal, { feed, status }),
+      v === "panel" && h(Operations, { ops, open, onDay:d => { setF(F0); goDay(d); }, inspect:stage => { setF({ ...F0, sit:SP.stages[stage] || "", folders:true }); goV("tabla"); } }),
       filt && h("div", { className: "no-print mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-white p-3" },
         h("input", { ref: qref, type: "search", value: F.q, onChange: (e) => set("q")(e.target.value), "aria-label": "Buscar", placeholder: "Buscar expediente, cliente, AWB, ciudad…  ( / )", className: cx(inp, "w-full sm:w-64") }),
         h(Seg, { v: F.t, set: set("t"), items: [["", "Todo"], ["X", "Export"], ["I", "Import"], ["C", "Cross"]] }),
         h("select", { "aria-label": "Aerolínea", value: F.c, onChange: (e) => set("c")(e.target.value), className: cx(inp, "w-auto") }, h("option", { value: "" }, "Aerolínea: todas"), uniq("c").map((x) => h("option", { key: x }, x))),
         h("select", { "aria-label": "Destino", value: F.d, onChange: (e) => set("d")(e.target.value), className: cx(inp, "w-auto") }, h("option", { value: "" }, "Destino: todos"), uniq("d").map((x) => h("option", { key: x }, x))),
-        h("select", { "aria-label": "Situación", value: F.sit, onChange: (e) => set("sit")(e.target.value), className: cx(inp, "w-auto") }, h("option", { value: "" }, "Situación: todas"), G.SITS.map((x) => h("option", { key: x }, x))),
+        h("select", { "aria-label": "Situación", value: F.sit, onChange: (e) => set("sit")(e.target.value), className: cx(inp, "w-auto") }, h("option", { value: "" }, "Situación: todas"), [...G.SITS, ...new Set(ops.filter(o => o.sp && o.st !== "Cancelado").map(sit))].map((x) => h("option", { key: x }, x))),
         h("select", { "aria-label": "Responsable", value: F.resp, onChange: (e) => set("resp")(e.target.value), className: cx(inp, "w-auto") }, h("option", { value: "" }, "Responsable: todos"), h("option", { value: "mine" }, "Mis expedientes"), h("option", { value: "none" }, "Sin responsable"), activePeople.map((p) => h("option", { key: p.id, value: p.id }, p.full_name || p.email))),
-        v !== "tabla" && h(Seg, { v: F.ev, set: set("ev"), items: [["", "↗↘ Todo"], ["S", "↗ Salidas"], ["L", "↘ Llegadas"]] }),
+        v !== "tabla" && h(Seg, { v: F.ev, set: set("ev"), items: [["", "Todo"], ["PICK","Recogidas y entregas"], ["FOH","Terminal y FSU"], ["S", "Salidas"], ["L", "Llegadas"]] }),
+        feed && h("label", { className:"text-xs" }, h("input", { type:"checkbox", checked:!!F.folders, onChange:e => set("folders")(e.target.checked) }), " Solo SharePoint"),
         h("label", { className: "flex items-center gap-1.5 text-xs text-ink/70" }, h("input", { type: "checkbox", checked: F.canc, onChange: (e) => set("canc")(e.target.checked) }), "Ver cancelados"),
         h("button", { onClick: () => setF(F0), className: "text-xs text-glacier-700 underline" }, "Limpiar")),
       v === "agenda" && h("div", { className: "no-print mb-2 flex flex-wrap items-center gap-2" },
         h(Seg, { v: F.r, set: set("r"), items: [["1", "Día"], ["7", "7 días"], ["30", "30 días"], ["todo", "Todo"]] }),
         h("span", { className: "flex gap-1" }, h("button", { className: btnW, onClick: () => step(-1), "aria-label": "Anterior" }, "◀"), h("input", { type: "date", value: a0, onChange: (e) => e.target.value && setA0(e.target.value), "aria-label": "Fecha de inicio", className: cx(inp, "w-auto") }), h("button", { className: btnW, onClick: () => step(1), "aria-label": "Siguiente" }, "▶"), h("button", { className: btnW, onClick: () => setA0(TODAY) }, "Hoy"))),
-      v === "panel" ? h(Panel, { ops, open, go: goDay, recent, nameOf, meId: me.id })
+      v === "panel" ? h(Panel, { ops, open, go: d => { setF(F0); goDay(d); }, recent, nameOf, meId: me.id })
         : v === "agenda" ? h(Agenda, { E: evsIn(ops, F, me.id, a, b), open, cw, edit, del: rm, nameOf, editingOf })
         : v === "cal" ? h(Cal, { E: evsIn(ops, F, me.id, gs, G.addD(gs, 41)), st: gs, cur, move: (n) => setCur(n ? G.addM(cur, n) : TODAY), open, day: goDay })
         : v === "team" ? h(Team, { me, people, onlineIds: [me.id, ...others.map((p) => p.id)], api, flash })
@@ -779,6 +904,7 @@ function Main({ A }) {
     h("footer", { className: "no-print mx-auto max-w-6xl px-4 pb-8 text-xs text-ink/45" }, "Atajos: N nueva operación · / buscar · 1–5 cambiar de vista · Esc cerrar. Fechas y horas: locales del aeropuerto."),
     det && !form && h(Modal, { label: "Ficha de operación", close: () => { setDetE(null); setArm(0); }, wide: true },
       h("h3", { className: "flex flex-wrap items-center gap-2 text-lg font-semibold" }, h("span", { className: "font-mono" }, det.e), h("span", { className: "rounded-md border border-glacier-100 bg-glacier-50 px-1.5 text-xs font-normal" }, G.TP[det.t]), h(SitTag, { o: det })),
+      det.sp && h(FolderInfo, {o:det}),
       detEditing && h("p", { className: "mt-2 rounded-lg border border-racing bg-racing/10 px-3 py-1.5 text-xs text-racing" }, `${detEditing} está editando este expediente ahora mismo.`),
       h("dl", { className: "mt-3 grid grid-cols-[120px_1fr] gap-y-1.5 text-sm" }, [
         ["Ruta", `${det.o || "—"} → ${det.d || "—"}${det.o || det.d ? `  (${G.city(det.o) || "?"} → ${G.city(det.d) || "?"})` : ""}`],
@@ -788,7 +914,7 @@ function Main({ A }) {
         ["Salida", det.s ? cap(fmtD(det.s, { weekday: "long", day: "numeric", month: "long" })) + (det.hs ? ` · ${det.hs} h` : "") : "—"],
         ["Llegada", det.lp ? "Pendiente de confirmar" : det.l ? cap(fmtD(det.l, { weekday: "long", day: "numeric", month: "long" })) + (det.hl ? ` · ${det.hl} h` : "") : "—"],
         ["Carga", det.pz || det.kg ? [det.pz ? `${det.pz} bultos` : "", det.kg ? `${String(det.kg).replace(".", ",")} kg` : ""].filter(Boolean).join(" · ") : "—"],
-        ["Situación", `${det.st === "Cancelado" ? "Cancelado" : sit(det)} · ERP: ${det.st}`],
+        ["Situación", det.folderOnly ? sit(det) : `${det.st === "Cancelado" ? "Cancelado" : sit(det)} · ERP: ${det.st}`],
         ["Cliente", det.cl || "—"],
         ["Responsable", det.resp ? nameOf(det.resp) : "—"],
         ["Notas", det.n || "—"],
@@ -796,10 +922,10 @@ function Main({ A }) {
       ].map(([k, x]) => h(Frag, { key: k }, h("dt", { className: "text-ink/55" }, k), h("dd", { className: "min-w-0 whitespace-pre-wrap break-words" }, x)))),
       h("div", { className: "mt-5 flex flex-wrap justify-end gap-2" },
         tu && h("a", { href: tu, target: "_blank", rel: "noopener noreferrer", className: btnW }, "Tracking oficial ↗"),
-        h("button", { onClick: () => setMail(det), className: btnW }, "Correo al cliente"),
-        cw && h("button", { onClick: () => (arm ? (rm(det), setArm(0)) : setArm(1)), className: cx(btnW, "hover:border-racing hover:text-racing") }, arm ? "¿Seguro? Pulsa otra vez" : "Eliminar"),
-        cw && !det.resp && h("button", { onClick: () => api.save({ ...det, resp: me.id }, det.rev).then(() => flash("Ahora eres el responsable"), (er) => flash(er.conflict ? "Otro compañero acaba de cambiarlo; vuelve a intentarlo." : errText(er))), className: btnW }, "Asignármelo"),
-        cw && h("button", { onClick: () => edit(det), className: btnW }, "Editar"),
+        !det.folderOnly && h("button", { onClick: () => setMail(det), className: btnW }, "Correo al cliente"),
+        cw && !det.folderOnly && h("button", { onClick: () => (arm ? (rm(det), setArm(0)) : setArm(1)), className: cx(btnW, "hover:border-racing hover:text-racing") }, arm ? "¿Seguro? Pulsa otra vez" : "Eliminar"),
+        cw && !det.folderOnly && !det.resp && h("button", { onClick: () => api.save({ ...det, resp: me.id }, det.rev).then(() => flash("Ahora eres el responsable"), (er) => flash(er.conflict ? "Otro compañero acaba de cambiarlo; vuelve a intentarlo." : errText(er))), className: btnW }, "Asignármelo"),
+        cw && h("button", { onClick: () => edit(det), className: btnW }, det.folderOnly ? "Completar ficha" : "Editar"),
         h("button", { disabled: true, title: "Disponible al conectar con el ERP", className: "cursor-not-allowed rounded-lg border border-line px-3 py-1.5 text-sm text-ink/40" }, "Abrir en SOLPORT"),
         h("button", { onClick: () => { setDetE(null); setArm(0); }, className: "rounded-lg bg-ink px-3 py-1.5 text-sm text-white" }, "Cerrar")),
       h("div", { className: "mt-5 border-t border-line pt-4" }, h("h4", { className: "mb-2 text-sm font-semibold" }, "Historial"), h(History, { e: det.e, api, nameOf, nonce: det.rev }))),
@@ -807,7 +933,7 @@ function Main({ A }) {
       h("h3", { className: "text-lg font-semibold" }, form._ed ? `Editar ${form.e}` : "Nueva operación"),
       formEditing && h("p", { className: "mt-2 rounded-lg border border-racing bg-racing/10 px-3 py-1.5 text-xs text-racing" }, `${formEditing} también está editando este expediente. Si los dos guardáis, la agenda os avisará.`),
       h("div", { className: "mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4" },
-        h(Fld, { k: "e", l: "Nº expediente", form, chg, ph: "BEA260001", ro: !!form._ed, span: 2 }),
+        h(Fld, { k: "e", l: "Nº expediente", form, chg, ph: "BEA260001", ro: !!form._ed || form.folderOnly, span: 2 }),
         h("label", { className: "col-span-2 flex flex-col gap-1 text-xs text-ink/65" }, "Tipo", h("select", { value: form.t, onChange: (e) => chg("t", e.target.value), className: cx(inp, "w-full") }, h("option", { value: "X" }, "Export"), h("option", { value: "I" }, "Import"), h("option", { value: "C" }, "Cross-trade"))),
         h("label", { className: "col-span-2 flex min-w-0 flex-col gap-1 text-xs text-ink/65" }, "AWB (MAWB)",
           h("input", { value: form.a || "", onChange: (e) => chg("a", e.target.value), placeholder: "157-12345678", className: cx(inp, "w-full font-mono") }),
@@ -876,7 +1002,7 @@ function App() {
     h("button", { onClick: () => A.api.recheck(), className: cx(btnR, "mt-5 w-full py-2.5") }, "Comprobar ahora"),
     h("button", { onClick: () => A.api.signOut(), className: cx(btnW, "mt-2 w-full") }, "Salir"));
   if (A.phase === "error") return h(Notice, { title: "No se ha podido abrir la agenda" }, h("p", { className: "mt-2 text-sm text-ink/70" }, A.err || "Error desconocido."), h("button", { onClick: () => location.reload(), className: cx(btnR, "mt-5 w-full py-2.5") }, "Reintentar"), h("button", { onClick: () => A.api.signOut().finally(() => location.reload()), className: cx(btnW, "mt-2 w-full") }, "Salir"));
-  return h(Main, { A });
+  return h(Main, { A, key:A.me.id });
 }
 
 ReactDOM.createRoot(document.getElementById("root")).render(h(App));

@@ -85,3 +85,35 @@ test("calendario .ics", () => {
   assert.ok(ics.includes("Cliente: A\\, B\\; C"));
   assert.ok(ics.split("\r\n").every((l) => new TextEncoder().encode(l).length <= 75));
 });
+
+vm.runInNewContext(readFileSync(new URL("../assets/folders.js", import.meta.url), "utf8"), ctx);
+const SP = ctx.GSMFolders;
+const day = "2026-12-18";
+const folder = { e:"BEA990500", t:"X", stage:"fsu", folder:"03_FSU", events:[] };
+test("Carpetas sin fecha visibles hoy, sin vuelos inventados", () => {
+  const [o] = SP.combine([], {rows:[folder]}, day);
+  assert.equal(o.sp.stage,"fsu");
+  assert.deepEqual(plain(SP.timeline(o,day).map(x => [x.k,x.d])), [["NOW",day]]);
+  assert.ok(!G.buildIcs([o],new Date(),SP.timeline).includes("BEGIN:VEVENT"));
+});
+test("Una referencia repetida conserva las ubicaciones y la ficha manual", () => {
+  const manual = {e:folder.e,n:"Nota",rev:8,s:day,lp:true,hs:"08:00"};
+  const [o,extra] = SP.combine([manual],{rows:[folder,{...folder,stage:"tracking",events:[{k:"S",d:"2026-12-21"}]}]},day);
+  assert.equal(extra,undefined);
+  assert.equal(o.sp.stage,"review");
+  assert.equal(o.sp.rows.length,2);
+  assert.equal(o.n,"Nota");
+  assert.equal(o.rev,8);
+  assert.deepEqual(plain(SP.timeline(o,day).map(x=>x.d)),[day]);
+});
+test("Recogida, FOH, RCS y salida real tienen hitos distintos", () => {
+  const events = [{k:"PICK",d:day,t:"09:00"},{k:"FOH",d:day,t:"11:00"},{k:"RCS",d:day,t:"12:00"},{k:"DEP",d:day,t:"15:00"}];
+  for (const [i,stage] of ["pickupToday","terminal","terminal","transit"].entries()) {
+    const [o] = SP.combine([],{rows:[{...folder,events:events.slice(0,i+1)}]},day);
+    assert.equal(o.sp.stage,stage);
+    assert.equal(SP.timeline(o,day).length,i+1);
+    assert.equal(G.buildIcs([o],new Date(),SP.timeline).split("BEGIN:VEVENT").length,i+2);
+  }
+  const [o] = SP.combine([],{rows:[{...folder,stage:"tracking",events:[{k:"S",d:"2026-12-16"}]}]},day);
+  assert.equal(o.sp.stage,"tracking");
+});
