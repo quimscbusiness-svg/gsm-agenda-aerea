@@ -212,3 +212,42 @@ test('tiempo real: tablas publicadas y canal privado solo para miembros', async 
   const claims = { sub: users.luis.id, email: 'luis@gmail.com', role: 'authenticated' };
   await assert.rejects(as(users.luis, "insert into realtime.messages (topic, extension) values ('agenda:equipo', 'presence')", [], { topic: 'agenda:equipo', claims }), /row-level security/);
 });
+
+test('SharePoint: la sincronización solo escribe carpetas y conserva los perfiles y las fichas', async () => {
+  const token = 'a'.repeat(64);
+  const ref = 'BEA990500';
+  const save = await rpc(users.ana, 'save_op', {p_op:op({e:ref, n:'Nota del operador'}),p_rev:0});
+  const people = () => db.query('select id, active, role from public.profiles order by id').then(r=>r.rows);
+  const before = await people();
+  const file = {e:ref,t:'X',folder:'01_Preparación',stage:'prep',events:[]};
+  const start = Date.now() - 150000;
+  const receive = (rows, offset, secret = token) => rpc(null, 'gsm_receive', {
+    p_token:secret, p_rows:JSON.stringify(rows), p_seen:new Date(start+offset).toISOString(), p_mode:'graph'
+  });
+  await assert.rejects(receive([file],0), /Credencial/);
+  await db.query("update gsm_private.feed set token_hash=sha256(convert_to($1,'UTF8'))", [token]);
+  await assert.rejects(receive([file],0,'b'.repeat(64)), /Credencial/);
+  await assert.rejects(as(users.ana,'select * from gsm_private.feed'), /permission denied/);
+  await assert.rejects(rpc(null,'gsm_folders'), /permission denied/);
+  await assert.rejects(rpc(await signup('pendiente@gsmsa.es'),'gsm_folders'), /Sin acceso/);
+  assert.equal(await receive([file],0), 'ok');
+  const first = await rpc(users.ana,'gsm_folders');
+  assert.equal(first.rows.length,1);
+  assert.equal(await rpc(users.ana,'gsm_folders',{p_after:first.seen}),null);
+  const moved = {...file,folder:'03_Pendiente FSU',stage:'fsu',events:[{k:'PICK',d:'2026-12-19',source:'order'}]};
+  assert.equal(await receive([moved],1000), 'ok');
+  assert.equal(await receive([file],500), 'old');
+  assert.equal(await receive([moved],2000),'ok');
+  const read = await rpc(users.luis,'gsm_folders');
+  assert.equal(read.moves.length,2);
+  assert.equal(read.rows[0].stage,'fsu');
+  assert.equal(read.token_hash,undefined);
+  await assert.rejects(receive([{...file,e:'incorrecto'}],2500), /no válidos/);
+  assert.equal(await receive([],3000),'confirm');
+  assert.equal((await rpc(users.luis,'gsm_folders')).rows.length,1);
+  assert.equal(await receive([],4000),'ok');
+  assert.equal((await rpc(users.luis,'gsm_folders')).rows.length,0);
+  assert.deepEqual((await db.query('select n,rev from public.ops where e=$1',[ref])).rows,
+    [{n:'Nota del operador',rev:save.item.rev}]);
+  assert.deepEqual((await people()).filter(p=>before.some(x=>x.id===p.id)),before);
+});
