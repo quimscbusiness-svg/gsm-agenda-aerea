@@ -8,3 +8,4 @@ _site/
 !tests/**/*.csv
 .env
 .env.*
+__pycache__/

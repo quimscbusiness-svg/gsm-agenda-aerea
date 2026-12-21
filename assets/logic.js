@@ -227,18 +227,27 @@
     for (const ch of line) { if (new TextEncoder().encode(cur + ch).length > 74) { out.push(cur); cur = " " + ch; } else cur += ch; }
     out.push(cur); return out.join("\r\n");
   }
-  function buildIcs(ops, stamp) {
+  function buildIcs(ops, stamp, timeline) {
     const ymd = (s) => s.replace(/-/g, "");
     const now = (stamp || new Date()).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
     const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//GSM//Agenda aerea//ES", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "X-WR-CALNAME:GSM · Agenda aérea"];
-    const ev = (o, k) => {
-      const date = k === "S" ? o.s : o.l, h = k === "S" ? o.hs : o.hl;
-      const sum = `${k === "S" ? "↗ Sale" : "↘ Llega"} ${o.e} ${o.o || "?"}→${o.d || "?"}${h ? " " + h : ""}${o.vu ? " · " + o.vu : ""}`;
+    const ev = (o, k, event) => {
+      const date = event ? event.d : k === "S" ? o.s : o.l, h = event ? event.t : k === "S" ? o.hs : o.hl;
+      const sum = `${event ? event.label : k === "S" ? "↗ Sale" : "↘ Llega"} ${o.e} ${o.o || "?"}→${o.d || "?"}${h ? " " + h : ""}${o.vu ? " · " + o.vu : ""}`;
       const desc = [`Expediente: ${o.e} (${TP[o.t] || o.t})`, o.a && `AWB: ${o.a}`, o.c && `Aerolínea: ${o.c}`, o.cl && `Cliente: ${o.cl}`, h && `Hora local del aeropuerto: ${h}`, o.lp && k === "L" && "Llegada pendiente de confirmar", o.n && `Notas: ${o.n}`].filter(Boolean).join("\n");
-      L.push("BEGIN:VEVENT", `UID:${o.e}-${k}@agenda.gsmsa.es`, `DTSTAMP:${now}`, `DTSTART;VALUE=DATE:${ymd(date)}`, `DTEND;VALUE=DATE:${ymd(addD(date, 1))}`,
+      const uid = event && (!["S","L"].includes(k) || !o[k.toLowerCase()])
+        ? [k,date,h,event.airport].filter(Boolean).join("-") : k;
+      L.push("BEGIN:VEVENT", `UID:${o.e}-${uid}@agenda.gsmsa.es`, `DTSTAMP:${now}`, `DTSTART;VALUE=DATE:${ymd(date)}`, `DTEND;VALUE=DATE:${ymd(addD(date, 1))}`,
         fold(`SUMMARY:${icsEsc(sum)}`), fold(`DESCRIPTION:${icsEsc(desc)}`), "TRANSP:TRANSPARENT", "END:VEVENT");
     };
-    ops.filter((o) => o.st !== "Cancelado").forEach((o) => { ev(o, "S"); if (!o.lp && o.l) ev(o, "L"); });
+    ops.filter((o) => o.st !== "Cancelado").forEach((o) => {
+      if (timeline && o.sp) {
+        timeline(o, today(), false).filter(x => x.k !== "MOVE").forEach(x => ev(o, x.k, x));
+      } else {
+        if (o.s) ev(o, "S");
+        if (!o.lp && o.l) ev(o, "L");
+      }
+    });
     L.push("END:VCALENDAR");
     return L.join("\r\n") + "\r\n";
   }
